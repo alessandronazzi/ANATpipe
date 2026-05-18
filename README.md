@@ -1,12 +1,3 @@
-<style>
-  h1, h2 {
-    color: #01796F !important;
-  }
-</style>
-
-<figure style="margin-left: 0; text-align: left;">
-  <img src="logo.png" style="width: 80%;" alt="">
-</figure>
 
 # **ANATpipe - Documentation & Tutorial**
 
