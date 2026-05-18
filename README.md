@@ -5,7 +5,7 @@
 </style>
 
 <figure style="margin-left: 0; text-align: left;">
-  <img src="ascii-art-text (1).png" style="width: 80%;" alt="">
+  <img src="logo.png" style="width: 80%;" alt="">
 </figure>
 
 # **ANATpipe - Documentation & Tutorial**
