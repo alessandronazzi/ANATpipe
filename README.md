@@ -103,7 +103,7 @@ python3 nan_masking  → NaN inserted into tissue probability maps at lesion vox
 ### **Required on the host**
 
 | Tool | Purpose |
-|---|---|---|
+|---|---|
 | `singularity` | Run fMRIPrep container |
 | `antsApplyTransforms` | Warp lesion mask to output spaces |
 | `python3` + `nibabel` + `numpy` | NaN-mask tissue probability maps |
