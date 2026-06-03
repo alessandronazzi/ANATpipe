@@ -473,7 +473,7 @@ EOF_PYTHON
                 continue
             fi
             
-            NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_TYPE}.nii.gz"
+            NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_TYPE}roi.nii.gz"
             
             log "Registering lesion mask and adding NaNs to ${PROB_MAP_NAME}..."
             
