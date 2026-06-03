@@ -1,17 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
-# run_anat_vbg.sh - fMRIPrep anatomical-only pipeline with optional Virtual Brain Grafting
+# ANATpipe.sh - fMRIPrep anatomical-only pipeline with optional Virtual Brain Grafting
 # Usage:
-#   Batch:    ./run_anat_vbg.sh <bids_dir> <out_dir>
-#   Targeted: ./run_anat_vbg.sh <bids_dir> <out_dir> [sub-01 sub-02 ...]
+#   Batch:    ./ANATpipe.sh <bids_dir> <out_dir>
+#   Targeted: ./ANATpipe.sh <bids_dir> <out_dir> [sub-01 sub-02 ...]
 
 # A config file is loaded automatically if it sits next to this script
 # Override the config path with --config <file>:
-#   ./run_anat_vbg.sh --config /path/to/my_cfg.txt <bids_dir> <out_dir>
+#   ./ANATpipe.sh --config /path/to/my_cfg.txt <bids_dir> <out_dir>
 
 # Any setting from the config can also be overridden inline:
-#   SURFACE_RECON=1 ./run_anat_vbg.sh <bids_dir> <out_dir>
+#   SURFACE_RECON=1 ./ANATpipe.sh <bids_dir> <out_dir>
 
 if [ -t 1 ]; then
     RED='\033[0;31m'; YEL='\033[0;33m'; GRN='\033[0;32m'
@@ -42,7 +42,7 @@ USER_VBG_BIN="${VBG_BIN:-}"
     
 VBG_OUTPUT_PATTERN="*T1_nat_filled.nii*"
 
-CONFIG_FILE="${SCRIPT_DIR}/run_anat_vbg_cfg.txt"
+CONFIG_FILE="${SCRIPT_DIR}/ANATpipe_cfg.txt"
 if [ "${1:-}" = "--config" ]; then
     [ -n "${2:-}" ] || die "--config requires a path argument"
     CONFIG_FILE="$2"
@@ -82,7 +82,7 @@ fi
 if [ "$#" -lt 2 ]; then
     echo -e "${BOLD}Usage:${NC} $0 [--config <cfg>] <bids_dir> <out_dir> [sub-01 sub-02 ...]"
     echo
-    echo "Settings are read from run_anat_vbg_cfg.txt (next to this script) or --config <file>"
+    echo "Settings are read from ANATpipe_cfg.txt (next to this script) or --config <file>"
     echo "Any setting can be overridden inline, e.g.: DRY_RUN=1 $0 ..."
     exit 1
 fi
@@ -175,7 +175,7 @@ declare -a VBG_NO_MASK=()
 
 # ------------------------------------------------------------------------------
 # Helper: build_patched_bids
-#   Creates a subject-scoped BIDS tree in which the T1w is replaced with
+#   Creates a subject BIDS tree in which the T1w is replaced with
 #   the VBG-grafted image and everything else is copied from the original
 #   BIDS directory.
 #
@@ -183,7 +183,7 @@ declare -a VBG_NO_MASK=()
 #     $1  ORIG_BIDS_DIR   - original BIDS root
 #     $2  SUBJECT_LABEL   - e.g. sub-01
 #     $3  GRAFTED_T1W     - path to the grafted NIfTI produced by VBG
-#     $4  PATCHED_BIDS    - where to create the patched tree (will be mkdir'd)
+#     $4  PATCHED_BIDS    - where to create the patched tree
 # ------------------------------------------------------------------------------
 
 build_patched_bids() {
@@ -229,7 +229,7 @@ build_patched_bids() {
 echo
 log "Generating .bidsfilter.json..."
 BIDS_FILTER_FILE="${BIDS_DIR}/.bidsfilter.json"
-cat <<EOF > "${BIDS_FILTER_FILE}"
+cat << EOF > "${BIDS_FILTER_FILE}"
 {
     "t1w": {
     "datatype": "anat",
@@ -261,177 +261,180 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
 
     log "Subject: ${SUBJECT_LABEL}"
 
+    DO_FMRIPREP=1
     if [ "${SKIP_EXISTING}" = "1" ] && [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ]; then
         log_warn "Output exists - skipping (set SKIP_EXISTING=0 to rerun)"
         SKIPPED+=("${SUBJECT_LABEL}")
-        continue
+        DO_FMRIPREP=0
     fi
 
-    PARTICIPANT_LABEL="${SUBJECT_LABEL#sub-}"
-    EFFECTIVE_BIDS_DIR="${BIDS_DIR}"
-    VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}"
-    GRAFTED_T1W=$(find "${VBG_OUT_DIR}" -maxdepth 3 -name "${VBG_OUTPUT_PATTERN}" 2>/dev/null | head -n 1 || true)   
+    if [ "${DO_FMRIPREP}" = "1" ]; then
 
-    if [ "${VBG_ENABLED}" = "1" ]; then
+        EFFECTIVE_BIDS_DIR="${BIDS_DIR}"
+        VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}"
+        GRAFTED_T1W=$(find "${VBG_OUT_DIR}" -maxdepth 3 -name "${VBG_OUTPUT_PATTERN}" 2>/dev/null | head -n 1 || true)   
 
-        if [ -f "${GRAFTED_T1W}" ]; then
-            log "Grafted T1w already exists for ${SUBJECT_LABEL} at ${GRAFTED_T1W} - skipping VBG"
+        if [ "${VBG_ENABLED}" = "1" ]; then
 
-            PATCHED_BIDS="${OUT_DIR}/vbg/${SUBJECT_LABEL}_patched_bids"
-            if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}"; then
-                EFFECTIVE_BIDS_DIR="${PATCHED_BIDS}"
-                log "fMRIPrep will use patched BIDS: ${PATCHED_BIDS}"
-                VBG_GRAFTED+=("${SUBJECT_LABEL}")
-            else
-                log_warn "build_patched_bids failed - falling back to standard pipeline"
-                VBG_NO_MASK+=("${SUBJECT_LABEL} (patch-failed)")
-            fi
-        else
+            if [ -f "${GRAFTED_T1W}" ]; then
+                log "Grafted T1w already exists for ${SUBJECT_LABEL} at ${GRAFTED_T1W} - skipping VBG"
 
-            LESION_MASK=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
-
-            if [ ! -f "${LESION_MASK}" ]; then
-                if [ "${VBG_FALLBACK}" = "1" ]; then
-                    log_warn "VBG: no lesion mask for ${SUBJECT_LABEL} - running standard pipeline"
-                    VBG_NO_MASK+=("${SUBJECT_LABEL}")
+                PATCHED_BIDS="${OUT_DIR}/vbg/${SUBJECT_LABEL}_patched_bids"
+                if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}"; then
+                    EFFECTIVE_BIDS_DIR="${PATCHED_BIDS}"
+                    log "fMRIPrep will use patched BIDS: ${PATCHED_BIDS}"
+                    VBG_GRAFTED+=("${SUBJECT_LABEL}")
                 else
-                    log_warn "VBG: no lesion mask for ${SUBJECT_LABEL} and VBG_FALLBACK=0 - skipping"
-                    SKIPPED+=("${SUBJECT_LABEL}")
-                    continue
+                    log_warn "build_patched_bids failed - falling back to standard pipeline"
+                    VBG_NO_MASK+=("${SUBJECT_LABEL} (patch-failed)")
                 fi
             else
-                log "VBG: lesion mask found - ${LESION_MASK}"
 
-                VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}"
-                mkdir -p "${VBG_OUT_DIR}"
-                
-                VBG_RUN_CMD=(
-                    "${VBG_BIN}"
-                        -S "${PARTICIPANT_LABEL}"
-                        -a "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/sub-${SUBJECT_LABEL}_T1w.nii.gz"
-                        -l "${LESION_MASK}"
-                        -z "T1"
-                        -o "${VBG_OUT_DIR}"
-                        -m "${VBG_OUT_DIR}"
-                        -n "${SLURM_CPUS_PER_TASK:-1}"
-                )
+                LESION_MASK=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
 
-                if [[ ${SURFACE_RECON} -eq 1 ]]; then
-                    VBG_RUN_CMD+=(-P "2")
-                fi
-
-                if [ "${DRY_RUN}" = "1" ]; then
-                    log "[DRY RUN] Would run VBG:"
-                    printf '  %s \\\n' "${VBG_RUN_CMD[@]}"
-                else
-                    log "Running VBG for ${SUBJECT_LABEL}..."
-                    rm -rf "${VBG_OUT_DIR}/proc_VBG/sub-${SUBJECT_LABEL}"
-                    
-                    set +e
-                    "${VBG_RUN_CMD[@]}" 2>&1 | tee -a "${SUB_LOG}"
-                    VBG_EXIT="${PIPESTATUS[0]}"
-                    set -e
-
-                    if [ "${VBG_EXIT}" -ne 0 ]; then
-                        log_err "VBG exited ${VBG_EXIT} for ${SUBJECT_LABEL}"
-                        if [ "${VBG_FALLBACK}" = "1" ]; then
-                            log_warn "VBG failed - falling back to standard (un-grafted) pipeline"
-                            VBG_NO_MASK+=("${SUBJECT_LABEL} (VBG-failed)")
-                        else
-                            log_err "VBG_FALLBACK=0 - marking ${SUBJECT_LABEL} as failed"
-                            FAILED+=("${SUBJECT_LABEL}")
-                            continue
-                        fi
+                if [ ! -f "${LESION_MASK}" ]; then
+                    if [ "${VBG_FALLBACK}" = "1" ]; then
+                        log_warn "VBG: no lesion mask for ${SUBJECT_LABEL} - running standard pipeline"
+                        VBG_NO_MASK+=("${SUBJECT_LABEL}")
                     else
+                        log_warn "VBG: no lesion mask for ${SUBJECT_LABEL} and VBG_FALLBACK=0 - skipping"
+                        SKIPPED+=("${SUBJECT_LABEL}")
+                        continue
+                    fi
+                else
+                    log "VBG: lesion mask found - ${LESION_MASK}"
 
-                        GRAFTED_T1W=$(find "${VBG_OUT_DIR}" -maxdepth 3 -name "${VBG_OUTPUT_PATTERN}" 2>/dev/null | head -n 1 || true)
+                    VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}"
+                    mkdir -p "${VBG_OUT_DIR}"
+                    
+                    VBG_RUN_CMD=(
+                        "${VBG_BIN}"
+                            -S "${SUBJECT_LABEL}"
+                            -a "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/sub-${SUBJECT_LABEL}_T1w.nii.gz"
+                            -l "${LESION_MASK}"
+                            -z "T1"
+                            -o "${VBG_OUT_DIR}"
+                            -m "${VBG_OUT_DIR}"
+                            -n "${SLURM_CPUS_PER_TASK:-1}"
+                    )
 
-                        if [ -z "${GRAFTED_T1W}" ]; then
-                            log_warn "VBG succeeded but no file matching '${VBG_OUTPUT_PATTERN}' found in ${VBG_OUT_DIR}"
-                            log_warn "Check VBG_OUTPUT_PATTERN. Falling back to standard pipeline."
-                            VBG_NO_MASK+=("${SUBJECT_LABEL} (grafted-not-found)")
-                        else
-                            log_ok "VBG complete! grafted image: ${GRAFTED_T1W}"
-                            PATCHED_BIDS="${OUT_DIR}/vbg/${SUBJECT_LABEL}_patched_bids"
-                            if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}"; then
-                                EFFECTIVE_BIDS_DIR="${PATCHED_BIDS}"
-                                log "fMRIPrep will use newly patched BIDS: ${PATCHED_BIDS}"
-                                VBG_GRAFTED+=("${SUBJECT_LABEL}")
+                    if [[ ${SURFACE_RECON} -eq 1 ]]; then
+                        VBG_RUN_CMD+=(-P "2")
+                    fi
+
+                    if [ "${DRY_RUN}" = "1" ]; then
+                        log "[DRY RUN] Would run VBG:"
+                        printf '  %s \\\n' "${VBG_RUN_CMD[@]}"
+                    else
+                        log "Running VBG for ${SUBJECT_LABEL}..."
+                        rm -rf "${VBG_OUT_DIR}/proc_VBG/sub-${SUBJECT_LABEL}"
+                        
+                        set +e
+                        "${VBG_RUN_CMD[@]}" 2>&1 | tee -a "${SUB_LOG}"
+                        VBG_EXIT="${PIPESTATUS[0]}"
+                        set -e
+
+                        if [ "${VBG_EXIT}" -ne 0 ]; then
+                            log_err "VBG exited ${VBG_EXIT} for ${SUBJECT_LABEL}"
+                            if [ "${VBG_FALLBACK}" = "1" ]; then
+                                log_warn "VBG failed - falling back to standard (un-grafted) pipeline"
+                                VBG_NO_MASK+=("${SUBJECT_LABEL} (VBG-failed)")
+                                EFFECTIVE_BIDS_DIR="${BIDS_DIR}"
                             else
-                                log_warn "build_patched_bids failed after VBG - falling back to standard pipeline"
-                                VBG_NO_MASK+=("${SUBJECT_LABEL} (patch-failed)")
+                                log_err "VBG_FALLBACK=0 - marking ${SUBJECT_LABEL} as failed"
+                                FAILED+=("${SUBJECT_LABEL}")
+                                continue
+                            fi
+                        else
+
+                            GRAFTED_T1W=$(find "${VBG_OUT_DIR}" -maxdepth 3 -name "${VBG_OUTPUT_PATTERN}" 2>/dev/null | head -n 1 || true)
+
+                            if [ -z "${GRAFTED_T1W}" ]; then
+                                log_warn "VBG succeeded but no file matching '${VBG_OUTPUT_PATTERN}' found in ${VBG_OUT_DIR}"
+                                log_warn "Check VBG_OUTPUT_PATTERN. Falling back to standard pipeline."
+                                VBG_NO_MASK+=("${SUBJECT_LABEL} (grafted-not-found)")
+                            else
+                                log_ok "VBG complete! grafted image: ${GRAFTED_T1W}"
+                                PATCHED_BIDS="${OUT_DIR}/vbg/${SUBJECT_LABEL}_patched_bids"
+                                if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}"; then
+                                    EFFECTIVE_BIDS_DIR="${PATCHED_BIDS}"
+                                    log "fMRIPrep will use newly patched BIDS: ${PATCHED_BIDS}"
+                                    VBG_GRAFTED+=("${SUBJECT_LABEL}")
+                                else
+                                    log_warn "build_patched_bids failed after VBG - falling back to standard pipeline"
+                                    VBG_NO_MASK+=("${SUBJECT_LABEL} (patch-failed)")
+                                fi
                             fi
                         fi
-                    fi
-                fi 
+                    fi 
+                fi
             fi
-        fi
-    else
-        log "VBG not enabled - skipping VBG"  
-    fi  
+        else
+            log "VBG not enabled - skipping VBG"  
+        fi  
 
-    read -ra OUTPUT_SPACES_ARR <<< "${OUTPUT_SPACES}"
+        read -ra OUTPUT_SPACES_ARR <<< "${OUTPUT_SPACES}"
 
-    FMRIPREP_CMD=(
-    singularity run
+        SINGULARITY_BINDS=(
         -B "${EFFECTIVE_BIDS_DIR}":/bids
         -B "${OUT_DIR}":/deriv
         -B "${OUT_DIR}/work":/work
         -B "$(dirname "${FS_LICENSE}")":/license
-        "${SIF_FMRI}"
-        /bids
-        /deriv
-        participant
-        --participant-label "${PARTICIPANT_LABEL}"
-        --fs-license-file /license/"$(basename "${FS_LICENSE}")"
-        --bids-filter-file /bids/.bidsfilter.json
-        --output-spaces "${OUTPUT_SPACES_ARR[@]}"
-        --nthreads "${SLURM_CPUS_PER_TASK:-1}"
-        --omp-nthreads "${SLURM_CPUS_PER_TASK:-1}"
-        --work-dir /work
-        --no-msm
-        --fs-no-reconall
-        --anat-only
-    )   
+        )
 
-    if [[ " ${VBG_GRAFTED[*]} " =~ " ${SUBJECT_LABEL} " ]]; then
-        VBG_FS_DIR="${VBG_OUT_DIR}/output_VBG/${SUBJECT_LABEL}/${SUBJECT_LABEL}fastsurfer"
+        FMRIPREP_ARGS=(
+            /bids /deriv participant
+            --participant-label "${SUBJECT_LABEL}"
+            --fs-license-file /license/"$(basename "${FS_LICENSE}")"
+            --bids-filter-file /bids/.bidsfilter.json
+            --output-spaces "${OUTPUT_SPACES_ARR[@]}"
+            --nthreads "${SLURM_CPUS_PER_TASK:-1}"
+            --omp-nthreads "${SLURM_CPUS_PER_TASK:-1}"
+            --work-dir /work
+            --no-msm
+            --anat-only
+        )
 
-        if [ -d "${VBG_FS_DIR}/${SUBJECT_LABEL}" ]; then
+        VBG_FS_DIR="${VBG_OUT_DIR}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
+        if [[ " ${VBG_GRAFTED[*]} " =~ " ${SUBJECT_LABEL} " ]] && [ -d "${VBG_FS_DIR}" ]; then
             log "Passing VBG-rescued FastSurfer surfaces to fMRIPrep..."
-            FMRIPREP_CMD+=(-B "${VBG_FS_DIR}":/vbg_fs)
-            FMRIPREP_CMD+=(--fs-subjects-dir /vbg_fs)
-            FMRIPREP_CMD+=(--fs-no-resume)
+            SINGULARITY_BINDS+=(-B "${OUT_DIR}":"${OUT_DIR}")   
+            FMRIPREP_ARGS+=(--fs-subjects-dir ${VBG_FS_DIR})          
+            FMRIPREP_ARGS+=(--fs-no-resume)
+        else
+            FMRIPREP_ARGS+=(--fs-no-reconall)
+        fi
+
+        FMRIPREP_CMD=(singularity run "${SINGULARITY_BINDS[@]}" "${SIF_FMRI}" "${FMRIPREP_ARGS[@]}")
+
+        if [ "${DRY_RUN}" = "1" ]; then
+            log "[DRY RUN] Would run fMRIPrep:"
+            printf '  %s \\\n' "${FMRIPREP_CMD[@]}"
+            SUCCEEDED+=("${SUBJECT_LABEL} (dry-run)")
+            continue
+        fi
+
+        log "Log: ${SUB_LOG}"
+
+        set +e
+        "${FMRIPREP_CMD[@]}" 2>&1 | tee -a "${SUB_LOG}"
+        EXIT_CODE="${PIPESTATUS[0]}"
+        set -e
+
+        if [ "${EXIT_CODE}" -eq 0 ]; then
+            log_ok "Finished: ${SUBJECT_LABEL}"
+            SUCCEEDED+=("${SUBJECT_LABEL}")
+        else
+            log_err "fmriprep exited ${EXIT_CODE} for ${SUBJECT_LABEL} - see ${SUB_LOG}"
+            FAILED+=("${SUBJECT_LABEL}")
         fi
     fi
 
-    if [ "${DRY_RUN}" = "1" ]; then
-        log "[DRY RUN] Would run fMRIPrep:"
-        printf '  %s \\\n' "${FMRIPREP_CMD[@]}"
-        SUCCEEDED+=("${SUBJECT_LABEL} (dry-run)")
-        continue
-    fi
-
-    log "Log: ${SUB_LOG}"
-
-    set +e
-    "${FMRIPREP_CMD[@]}" 2>&1 | tee -a "${SUB_LOG}"
-    EXIT_CODE="${PIPESTATUS[0]}"
-    set -e
-
-    if [ "${EXIT_CODE}" -eq 0 ]; then
-        log_ok "Finished: ${SUBJECT_LABEL}"
-        SUCCEEDED+=("${SUBJECT_LABEL}")
-    else
-        log_err "fmriprep exited ${EXIT_CODE} for ${SUBJECT_LABEL} - see ${SUB_LOG}"
-        FAILED+=("${SUBJECT_LABEL}")
-    fi
-
     LESION_MASK=$(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
-    if [ "${EXIT_CODE}" -eq 0 ] && [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
+    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ] && [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
         log "Mapping lesion mask to ${OUTPUT_SPACES} and NaNing probabilistic maps..."
         
-        FEAT_DIR="${OUT_DIR}/sub-${PARTICIPANT_LABEL}/features"
+        FEAT_DIR="${OUT_DIR}/sub-${SUBJECT_LABEL}/features"
         mkdir -p "${FEAT_DIR}"
         
         cat << 'EOF_PYTHON' > "${OUT_DIR}/work/nan_masking.py"
@@ -451,7 +454,7 @@ new_img = nib.Nifti1Image(prob_data, prob_img.affine, prob_img.header)
 nib.save(new_img, sys.argv[3])
 EOF_PYTHON
 
-        for PROB_MAP in "${OUT_DIR}"/sub-"${PARTICIPANT_LABEL}"/anat/*probseg.nii.gz; do
+        for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*probseg.nii.gz; do
             [ -e "${PROB_MAP}" ] || continue
             
             PROB_MAP_NAME=$(basename "${PROB_MAP}")
@@ -463,14 +466,14 @@ EOF_PYTHON
             fi
             SPACE=${SPACE_TAG#space-}
             
-            TRANSFORM=$(ls "${OUT_DIR}"/sub-"${PARTICIPANT_LABEL}"/anat/*from-T1w_to-${SPACE}_mode-image_xfm.h5 2>/dev/null | head -n 1 || true)
+            TRANSFORM=$(ls "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*from-T1w_to-${SPACE}_mode-image_xfm.h5 2>/dev/null | head -n 1 || true)
             
             if [ -z "${TRANSFORM}" ]; then
                 log_warn "No T1w-to-${SPACE} transform found. Skipping ${PROB_MAP_NAME}..."
                 continue
             fi
             
-            NORM_MASK_NAME="sub-${PARTICIPANT_LABEL}_space-${SPACE}_desc-lesion_roi.nii.gz"
+            NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_TYPE}.nii.gz"
             
             log "Registering lesion mask and adding NaNs to ${PROB_MAP_NAME}..."
             
@@ -479,11 +482,11 @@ EOF_PYTHON
                 -r "${PROB_MAP}" \
                 -t "${TRANSFORM}" \
                 -n NearestNeighbor \
-                -o "${OUT_DIR}/work/${NORM_MASK_NAME}"; then
+                -o "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}"; then
  
                 if python3 "${OUT_DIR}/work/nan_masking.py" \
                     "${PROB_MAP}" \
-                    "${OUT_DIR}/work/${NORM_MASK_NAME}" \
+                    "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}" \
                     "${FEAT_DIR}/${PROB_MAP_NAME}"; then
                     log_ok "Saved NaN-masked map: features/${PROB_MAP_NAME}"
                 else
@@ -499,11 +502,12 @@ EOF_PYTHON
 
     if [ "${CLEAN_WORK}" = "1" ]; then
         log "Cleaning work directory for ${SUBJECT_LABEL}..."
-        rm -rf "${OUT_DIR}/work/fmriprep_"*"_wf/sub_${PARTICIPANT_LABEL}_wf"
+        rm -rf "${OUT_DIR}/work/fmriprep_"*"_wf/sub_${SUBJECT_LABEL}_wf"
+        rm -rf "${OUT_DIR}/vbg/${SUBJECT_LABEL}/proc_VBG"
     fi
 
     if [ -d "${PATCHED_BIDS}" ]; then
-        log "Cleaning up temporary patched BIDS directory for ${SUBJECT_LABEL}..."
+        log "Cleaning temporary patched BIDS directory for ${SUBJECT_LABEL}..."
         rm -rf "${PATCHED_BIDS}"
     fi
 
@@ -513,13 +517,28 @@ echo
 echo -e "${BOLD}-----------------------------------------------------------${NC}"
 echo -e "${BOLD} Summary${NC}"
 echo -e "${BOLD}-----------------------------------------------------------${NC}"
-[ ${#SUCCEEDED[@]}   -gt 0 ] && echo -e "${GRN}  Succeeded   (${#SUCCEEDED[@]}):   ${SUCCEEDED[*]}${NC}"
-[ ${#SKIPPED[@]}     -gt 0 ] && echo -e "${YEL}  Skipped     (${#SKIPPED[@]}):    ${SKIPPED[*]}${NC}"
-[ ${#FAILED[@]}      -gt 0 ] && echo -e "${RED}  Failed      (${#FAILED[@]}):     ${FAILED[*]}${NC}"
-if [ "${VBG_ENABLED}" = "1" ]; then
-    [ ${#VBG_GRAFTED[@]} -gt 0 ] && echo -e "${GRN}  VBG grafted (${#VBG_GRAFTED[@]}): ${VBG_GRAFTED[*]}${NC}"
-    [ ${#VBG_NO_MASK[@]} -gt 0 ] && echo -e "${YEL}  VBG no-mask (${#VBG_NO_MASK[@]}): ${VBG_NO_MASK[*]}${NC}"
+
+if [ ${#SUCCEEDED[@]} -gt 0 ]; then
+    echo -e "${GRN}  Succeeded   (${#SUCCEEDED[@]}):   ${SUCCEEDED[*]}${NC}"
 fi
+
+if [ ${#SKIPPED[@]} -gt 0 ]; then
+    echo -e "${YEL}  Skipped     (${#SKIPPED[@]}):    ${SKIPPED[*]}${NC}"
+fi
+
+if [ ${#FAILED[@]} -gt 0 ]; then
+    echo -e "${RED}  Failed      (${#FAILED[@]}):     ${FAILED[*]}${NC}"
+fi
+
+if [ "${VBG_ENABLED}" = "1" ]; then
+    if [ ${#VBG_GRAFTED[@]} -gt 0 ]; then
+        echo -e "${GRN}  VBG grafted (${#VBG_GRAFTED[@]}): ${VBG_GRAFTED[*]}${NC}"
+    fi
+    if [ ${#VBG_NO_MASK[@]} -gt 0 ]; then
+        echo -e "${YEL}  VBG no-mask (${#VBG_NO_MASK[@]}): ${VBG_NO_MASK[*]}${NC}"
+    fi
+fi
+
 echo -e "  Logs: ${OUT_DIR}/logs/"
 echo -e "${BOLD}-----------------------------------------------------------${NC}"
 
