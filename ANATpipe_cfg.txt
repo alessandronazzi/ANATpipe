@@ -1,7 +1,7 @@
 # -----------------------------------------------------------------
-# run_anat_vbg_cfg.txt - configuration for run_anat_vbg.sh
+# ANATpipe_cfg.txt - configuration for ANATpipe.sh
 # All values here can be overridden at call-time by env vars, e.g.:
-#   SURFACE_RECON=0 ./run_anat.sh /data/bids /data/derivatives
+#   SURFACE_RECON=0 ./ANATpipe.sh /data/bids /data/derivatives
 # -----------------------------------------------------------------
 
 # -- FreeSurfer ---------------------------------------------------
@@ -13,7 +13,7 @@ FS_LICENSE=""
 # Run FastSurfer surface reconstruction
 # Defaults to 0 if left empty, set to 1 to enable
 
-SURFACE_RECON="0"
+SURFACE_RECON="1"
 
 # -- fMRIPrep ---------------------------------------------------
 # Path to the fMRIPrep .sif file
@@ -26,7 +26,7 @@ SIF_FMRI="/data/corbetta/Clinical_connectome/sif/fmriprep-25.2.5.sif"
 # edemacore is the recommended option for both VGB and cost-function masking
 # Leave empty if working with stroke patients
 
-LESION_TYPE="edemacore"
+LESION_TYPE=""
 
 # -- Output -------------------------------------------------------
 # Space-separated list of output spaces passed to --output-spaces
@@ -45,7 +45,7 @@ DRY_RUN=0
 
 SKIP_EXISTING=1
 
-# Delete the per-subject work directory after each run
+# Delete the per-subject work directories after each run (both fMRIPrep and VBG)
 # Defaults to 0 if left empty, set to 1 to enable
 
 CLEAN_WORK=1
