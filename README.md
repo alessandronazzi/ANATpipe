@@ -1,3 +1,6 @@
+<figure style="margin-left: 0; text-align: left;">
+  <img src="logo.png" style="width: 80%;" alt="">
+</figure>
 
 # **ANATpipe - Documentation & Tutorial**
 
