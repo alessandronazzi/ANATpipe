@@ -24,9 +24,9 @@ Version 0.1 · May 2026
 
 ## **1. Overview**
 
-`ANATpipe.sh` is a Bash orchestration script that runs the **fMRIPrep anatomical-only pipeline** on one or more BIDS subjects, with optional **Virtual Brain Grafting (VBG)** lesion inpainting for patients with focal damage (gliomas, stroke, etc.). Alternative for lesion inpainting will be included in future versions of this pipeline (e.g. neuroLIT). 
+`ANATpipe.sh` is a Bash orchestration script that runs the **fMRIPrep anatomical-only pipeline** on one or more BIDS subjects, with optional **Virtual Brain Grafting (VBG)** lesion inpainting for patients with focal damage (gliomas, stroke, etc.). Alternatives for lesion inpainting will be included in future versions of this pipeline (e.g. neuroLIT). 
 
-**Why lesion inpainting?** Surface reconstruction and MNI normalisation are both sensitive to large lesions: missing or abnormal tissue misleads the algorithms and produces poor segmentations. VBG "heals" the T1w image by grafting healthy template tissue into the lesion before running fMRIPrep, then discards the grafted image afterwards. The original T1w in the BIDS directory is never modified.
+**Why lesion inpainting?** Surface reconstruction and MNI normalisation are both sensitive to large lesions: missing or abnormal tissue misleads the algorithms and produces poor segmentations. VBG "heals" the T1w image by grafting healthy tissue into the lesion before running fMRIPrep. The original T1w in the BIDS directory is never modified.
 
 The usage of fMRIPrep and KUL_VBG **does not imply that the respective authors endorse or support this code**. 
 
@@ -37,9 +37,9 @@ The usage of fMRIPrep and KUL_VBG **does not imply that the respective authors e
 3. Writes a `.bidsfilter.json` so fMRIPrep picks up the correct T1w and lesion ROI.
 4. For each subject:
    - Optionally runs VBG to produce a grafted T1w.
-   - Builds a lightweight patched BIDS tree (symlinks + swapped T1w).
+   - Builds a patched BIDS tree (grafted T1w in place of the original).
    - Runs fMRIPrep (Singularity) against the patched tree.
-   - Maps the lesion mask to each output space and NaN-masks the tissue probability maps.
+   - Maps the lesion mask to each output space and NaN-masks the lesion from the tissue probability maps.
    - Cleans up temporary files.
 5. Prints a run summary.
 
@@ -53,7 +53,7 @@ BIDS directory
             ├── sub-XX_T1w.nii.gz          ← original, never touched
             └── sub-XX_space-T1w_lesion_edemacoreroi.nii.gz
 
-          ▼  (if VBG_ENABLED=1 and lesion mask found)
+          ▼  (if VBG_ENABLED=1 and lesion mask found)*
 
 KUL_VBG.sh
     └── output_VBG/sub-XX/
@@ -81,6 +81,8 @@ python3 nan_masking  → NaN inserted into tissue probability maps at lesion vox
           ▼
 
 <out>/sub-XX/features/*probseg.nii.gz   ← NaN-masked probability maps
+
+*If SURFACE_RECON=1 KUL_VBG.sh will also run FastSurfer surface reconstruction.
 ```
 
 ### **VBG fallback behaviour**
@@ -97,12 +99,12 @@ python3 nan_masking  → NaN inserted into tissue probability maps at lesion vox
 
 ### **Required on the host**
 
-| Tool | Purpose | Minimum version |
+| Tool | Purpose |
 |---|---|---|
-| `singularity` | Run fMRIPrep container | 3.x |
-| `antsApplyTransforms` | Warp lesion mask to output spaces | ANTs 2.3+ |
-| `python3` + `nibabel` + `numpy` | NaN-mask tissue probability maps | Python 3.8+ |
-| `KUL_VBG.sh` | Virtual Brain Grafting | v0.61+ |
+| `singularity` | Run fMRIPrep container |
+| `antsApplyTransforms` | Warp lesion mask to output spaces |
+| `python3` + `nibabel` + `numpy` | NaN-mask tissue probability maps |
+| `KUL_VBG.sh` | Virtual Brain Grafting |
 
 
 ### **BIDS layout expected**
@@ -114,7 +116,7 @@ bids_dir/
 └── sub-<label>/
     └── anat/
         ├── sub-<label>_T1w.nii.gz
-        └── sub-<label>_space-T1w_lesion_<LESION_TYPE>roi.nii.gz   ← only for VBG
+        └── sub-<label>_space-T1w_lesion_<LESION_TYPE>roi.nii.gz   ← only for VBG/cost function masking
 ```
 
 The lesion mask must be in T1w space and follow the naming pattern  
@@ -155,46 +157,46 @@ All settings live in `ANATpipe_cfg.txt`. Every setting can be overridden at call
 SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 ```
 
-### **FreeSurfer**
+### **Free/FastSurfer**
 
 | Key | Default | Description |
 |---|---|---|
-| `FS_LICENSE` | `$FREESURFER_HOME/license.txt` | Path to the FreeSurfer license file. |
-| `SURFACE_RECON` | `0` | Set to `1` to pass `-P 2` to VBG and run FastSurfer surface reconstruction on the grafted T1w before fMRIPrep. |
+| `FS_LICENSE` | `$FREESURFER_HOME/license.txt` | Path to the FreeSurfer license file |
+| `SURFACE_RECON` | `0` | Set to `1` to pass `-P 2` to VBG and run FastSurfer surface reconstruction on the grafted T1w before fMRIPrep |
 
 ### **fMRIPrep**
 
 | Key | Default | Description |
 |---|---|---|
-| `SIF_FMRI` | `-` | Path to the fMRIPrep Singularity image. Update this when upgrading fMRIPrep versions. |
+| `SIF_FMRI` | `-` | Path to the fMRIPrep Singularity image. Update this when upgrading fMRIPrep versions |
 
 ### **Lesion**
 
 | Key | Default | Description |
 |---|---|---|
-| `LESION_TYPE` | *(empty)* | Lesion mask type suffix. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients. `edemacore` is recommended for both VBG and cost-function masking. |
+| `LESION_TYPE` | *(empty)* | Lesion mask type suffix. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients, `edemacore` is recommended for both VBG and cost-function masking |
 
 ### **Output**
 
 | Key | Default | Description |
 |---|---|---|
-| `OUTPUT_SPACES` | `MNI152NLin6Asym:res-2` | Space-separated list passed to fMRIPrep `--output-spaces`. Add `anat` to also produce native-space outputs (brain mask, tissue probability maps). |
+| `OUTPUT_SPACES` | `MNI152NLin6Asym:res-2` | Space-separated list passed to fMRIPrep `--output-spaces`. Add `anat` to also produce native-space outputs |
 
 ### **Pipeline behaviour**
 
 | Key | Default | Description |
 |---|---|---|
-| `DRY_RUN` | `0` | Set to `1` to print all commands without executing them. Useful for verifying the setup before committing to a full run. |
-| `SKIP_EXISTING` | `1` | Set to `0` to re-run subjects whose `.html` summary report already exists in the output directory. |
-| `CLEAN_WORK` | `1` | Set to `1` to delete the per-subject fMRIPrep work directory after each successful run, saving disk space. |
+| `DRY_RUN` | `0` | Set to `1` to print all commands without executing them |
+| `SKIP_EXISTING` | `1` | Set to `0` to re-run subjects whose `.html` summary report already exists in the output directory |
+| `CLEAN_WORK` | `1` | Set to `1` to delete the per-subject fMRIPrep/VBG work directories after each successful run, saving disk space |
 
 ### **Virtual Brain Grafting**
 
 | Key | Default | Description |
 |---|---|---|
-| `VBG_BIN` | `-` | Path to the `KUL_VBG.sh` binary. If left empty the script auto-discovers it from `PATH`. |
-| `VBG_ENABLED` | `1` | Set to `1` to enable VBG for all subjects. Subjects without a lesion mask are handled according to `VBG_FALLBACK`. |
-| `VBG_FALLBACK` | `0` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied. `0` = skip the subject entirely. |
+| `VBG_BIN` | `-` | Path to the `KUL_VBG.sh` binary, if left empty the script auto-discovers it from `PATH` |
+| `VBG_ENABLED` | `1` | Set to `1` to enable VBG for all subjects; Subjects without a lesion mask are handled according to `VBG_FALLBACK` |
+| `VBG_FALLBACK` | `0` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied; `0` = skip the subject entirely |
 
 ---
 
@@ -300,8 +302,8 @@ Open `ANATpipe_cfg.txt` and set:
 FS_LICENSE="/path/to/freesurfer/license.txt"
 LESION_TYPE="edemacore"
 VBG_ENABLED=1
-VBG_FALLBACK=0       # fail loudly if VBG cannot run
-SURFACE_RECON=0      # skip FastSurfer for now
+VBG_FALLBACK=0       
+SURFACE_RECON=0      
 SKIP_EXISTING=1
 CLEAN_WORK=1
 ```
@@ -320,7 +322,7 @@ You will see every command the script would execute, prefixed with `[DRY RUN]`. 
 ./ANATpipe.sh /data/bids /data/derivatives sub-XX
 ```
 
-Typical runtime on a 16-core node: **2–4 hours** (dominated by VBG registration and fMRIPrep).
+Typical runtime on a 32-core node: **~4 hours** (dominated by VBG registration and fMRIPrep).
 
 ### **Step 5 - Check the summary**
 
@@ -362,7 +364,7 @@ cat /data/derivatives/logs/XX_*.log
 
 ### **Run the container**
 
-The container needs to reach several resources that live outside it - the host's `singularity` binary (for the nested fMRIPrep call), KUL_VBG, all subject data, and the fMRIPrep `.sif`. Bind-mount them all:
+The container needs to reach several resources that live outside it: the host's `singularity` binary (for the nested fMRIPrep call), KUL_VBG, all subject data, and the fMRIPrep `.sif`. Bind-mount them all:
 
 ```bash
 singularity run \
@@ -422,7 +424,7 @@ singularity run \
 └── work/                                    ← fMRIPrep working directory
 ```
 
-> `features/` contains the same files as `anat/` but with NaN voxels at the lesion site.
+> `features/` contains the same *probseg.nii.gz files as `anat/` but with NaN voxels at the lesion site.
 
 ---
 
@@ -467,6 +469,7 @@ Change the `SIF_FMRI` path at the top of the script to point to the new `.sif` f
 No. At the start of each subject loop the script checks for an existing grafted file matching `VBG_OUTPUT_PATTERN`. If found, it skips VBG and goes straight to building the patched BIDS tree and running fMRIPrep.
 
 **What does `CLEAN_WORK=1` delete exactly?**  
-It deletes only the per-subject sub-workflow directory inside the fMRIPrep work folder:  
+It deletes only the per-subject sub-workflow directories:  
 `<out_dir>/work/fmriprep_*_wf/sub_<label>_wf`  
-The top-level work directory and other subjects' work directories are left intact.
+`<out_dir>/vbg/proc_VBG/sub-<label>`
+The top-level work directories are left intact.
