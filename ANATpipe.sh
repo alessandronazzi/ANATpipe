@@ -39,6 +39,7 @@ USER_VBG_FALLBACK="${VBG_FALLBACK:-}"
 USER_LESION_TYPE="${LESION_TYPE:-}"
 USER_SIF_FMRI="${SIF_FMRI:-}"
 USER_VBG_BIN="${VBG_BIN:-}"
+USER_SIF_FASTSURFER="${SIF_FASTSURFER:-}"
     
 VBG_OUTPUT_PATTERN="*T1_nat_filled.nii*"
 
@@ -67,6 +68,7 @@ fi
 [ -n "${USER_LESION_TYPE}" ]         && LESION_TYPE="${USER_LESION_TYPE}"
 [ -n "${USER_SIF_FMRI}" ]            && SIF_FMRI="${USER_SIF_FMRI}"
 [ -n "${USER_VBG_BIN}" ]             && VBG_BIN="${USER_VBG_BIN}"
+[ -n "${USER_SIF_FASTSURFER}" ]      && SIF_FASTSURFER="${USER_SIF_FASTSURFER}"
 
 : "${SURFACE_RECON:=0}"
 : "${OUTPUT_SPACES:=MNI152NLin6Asym:res-2}"
@@ -78,6 +80,7 @@ fi
 : "${FS_LICENSE:=${FREESURFER_HOME:-}/license.txt}"
 : "${LESION_TYPE:=}"
 : "${VBG_BIN:=$(command -v KUL_VBG.sh 2>/dev/null || true)}"
+: "${SIF_FASTSURFER:=}"
 
 if [ "$#" -lt 2 ]; then
     echo -e "${BOLD}Usage:${NC} $0 [--config <cfg>] <bids_dir> <out_dir> [sub-01 sub-02 ...]"
@@ -95,9 +98,9 @@ shift 2
 
 if [ $# -eq 1 ] && [ -f "$1" ]; then
     log "Mode: Targeted - Reading subjects from file: $1"
-    mapfile -t ONLY_THESE_SUBS < "$1"
+    mapfile -t ONLY_THESE_SUBS < <(sed 's/^sub-//; s/[[:space:]]*//g; /^$/d' "$1")
 else
-    ONLY_THESE_SUBS=("$@")
+    ONLY_THESE_SUBS=("${@#sub-}")
 fi
 
 [ -d "${BIDS_DIR}" ]                || die "BIDS directory not found: ${BIDS_DIR}"
@@ -112,6 +115,10 @@ if [ "${VBG_ENABLED}" = "1" ]; then
     [ -n "${VBG_LESION_DIR}" ]  || die "VBG_ENABLED=1 but VBG_LESION_DIR is not set"
     [ -d "${VBG_LESION_DIR}" ]  || die "VBG lesion directory not found: ${VBG_LESION_DIR}"
     command -v "${VBG_BIN}" &>/dev/null || die "VBG binary not found in PATH: ${VBG_BIN}"
+fi
+
+if [ "${SURFACE_RECON}" = "1" ]; then
+    [ -f "${SIF_FASTSURFER}" ] || die "FastSurfer SIF image not found: ${SIF_FASTSURFER}"
 fi
 
 mkdir -p "${OUT_DIR}/logs" "${OUT_DIR}/work"
@@ -192,7 +199,7 @@ build_patched_bids() {
     rm -rf "${DEST:?}/${SUB:?}"
     mkdir -p "${DEST}/${SUB}/anat"
 
-    for f in "${ORIG_BIDS}"/{dataset_description.json,README,CHANGES,participants.tsv,participants.json,.bidsignore,.bidsfilter.json}; do
+    for f in "${ORIG_BIDS}"/{dataset_description.json,README,CHANGES,participants.tsv,participants.json,.bidsignore,.bidsfilter_${USER}.json}; do
         [ -e "$f" ] && cp -p "$f" "${DEST}/$(basename "$f")"
     done
 
@@ -228,7 +235,7 @@ build_patched_bids() {
 }
 echo
 log "Generating .bidsfilter.json..."
-BIDS_FILTER_FILE="${BIDS_DIR}/.bidsfilter.json"
+BIDS_FILTER_FILE="${BIDS_DIR}/.bidsfilter_${USER}.json"
 cat << EOF > "${BIDS_FILTER_FILE}"
 {
     "t1w": {
@@ -371,6 +378,57 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             fi
         else
             log "VBG not enabled - skipping VBG"  
+        fi
+
+        VBG_FS_DIR="${VBG_OUT_DIR}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
+        HAS_VBG_FS=0
+        if [[ " ${VBG_GRAFTED[*]} " =~ " ${SUBJECT_LABEL} " ]] && [ -d "${VBG_FS_DIR}" ]; then
+            HAS_VBG_FS=1
+        fi
+
+        STANDALONE_FS_DIR="${VBG_FS_DIR}"
+        HAS_STANDALONE_FS=0
+
+        if [ "${SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ]; then
+            log "No VBG surfaces available. Running standalone FastSurfer for ${SUBJECT_LABEL}..."
+            NATIVE_T1W=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"sub-${SUBJECT_LABEL}_T1w.nii* 2>/dev/null | head -n 1 || true)
+
+            if [ -n "${NATIVE_T1W}" ] && [ -f "${NATIVE_T1W}" ]; then
+                mkdir -p "${STANDALONE_FS_DIR}"
+                
+                FS_CMD=(
+                    singularity run 
+                    -B "${EFFECTIVE_BIDS_DIR}:/data"
+                    -B "${STANDALONE_FS_DIR}:/output"
+                    -B "$(dirname "${FS_LICENSE}"):/fs_license"
+                    "${SIF_FASTSURFER}"
+                    --fs_license "/fs_license/$(basename "${FS_LICENSE}")"
+                    --sid "sub-${SUBJECT_LABEL}"
+                    --sd "/output"
+                    --t1 "/data/sub-${SUBJECT_LABEL}/anat/$(basename "${NATIVE_T1W}")"
+                    --parallel --threads "${SLURM_CPUS_PER_TASK:-1}"
+                )
+
+                if [ "${DRY_RUN}" = "1" ]; then
+                    log "[DRY RUN] Would run standalone FastSurfer:"
+                    printf '  %s \\\n' "${FS_CMD[@]}"
+                    HAS_STANDALONE_FS=1
+                else
+                    set +e
+                    "${FS_CMD[@]}" 2>&1 | tee -a "${SUB_LOG}"
+                    FS_EXIT="${PIPESTATUS[0]}"
+                    set -e
+
+                    if [ "${FS_EXIT}" -eq 0 ]; then
+                        log_ok "Standalone FastSurfer complete for ${SUBJECT_LABEL}"
+                        HAS_STANDALONE_FS=1
+                    else
+                        log_err "Standalone FastSurfer failed with exit code ${FS_EXIT} for ${SUBJECT_LABEL}"
+                    fi
+                fi
+            else
+                log_err "No T1w image found to run standalone FastSurfer for ${SUBJECT_LABEL}"
+            fi
         fi  
 
         read -ra OUTPUT_SPACES_ARR <<< "${OUTPUT_SPACES}"
@@ -386,7 +444,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             /bids /deriv participant
             --participant-label "${SUBJECT_LABEL}"
             --fs-license-file /license/"$(basename "${FS_LICENSE}")"
-            --bids-filter-file /bids/.bidsfilter.json
+            --bids-filter-file /bids/.bidsfilter_${USER}.json
             --output-spaces "${OUTPUT_SPACES_ARR[@]}"
             --nthreads "${SLURM_CPUS_PER_TASK:-1}"
             --omp-nthreads "${SLURM_CPUS_PER_TASK:-1}"
@@ -395,11 +453,15 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             --anat-only
         )
 
-        VBG_FS_DIR="${VBG_OUT_DIR}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
-        if [[ " ${VBG_GRAFTED[*]} " =~ " ${SUBJECT_LABEL} " ]] && [ -d "${VBG_FS_DIR}" ]; then
+        if [ "${HAS_VBG_FS}" = "1" ]; then
             log "Passing VBG-rescued FastSurfer surfaces to fMRIPrep..."
             SINGULARITY_BINDS+=(-B "${OUT_DIR}":"${OUT_DIR}")   
-            FMRIPREP_ARGS+=(--fs-subjects-dir ${VBG_FS_DIR})          
+            FMRIPREP_ARGS+=(--fs-subjects-dir "${VBG_FS_DIR}")          
+            FMRIPREP_ARGS+=(--fs-no-resume)
+        elif [ "${HAS_STANDALONE_FS}" = "1" ]; then
+            log "Passing standalone FastSurfer surfaces to fMRIPrep..."
+            SINGULARITY_BINDS+=(-B "${STANDALONE_FS_DIR}":"${STANDALONE_FS_DIR}")   
+            FMRIPREP_ARGS+=(--fs-subjects-dir "${STANDALONE_FS_DIR}")          
             FMRIPREP_ARGS+=(--fs-no-resume)
         else
             FMRIPREP_ARGS+=(--fs-no-reconall)
@@ -430,14 +492,16 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
         fi
     fi
 
-    LESION_MASK=$(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
-    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ] && [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
-        log "Mapping lesion mask to ${OUTPUT_SPACES} and NaNing probabilistic maps..."
-        
+    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ]; then
         FEAT_DIR="${OUT_DIR}/sub-${SUBJECT_LABEL}/features"
         mkdir -p "${FEAT_DIR}"
-        
-        cat << 'EOF_PYTHON' > "${OUT_DIR}/work/nan_masking.py"
+
+        LESION_MASK=$(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
+
+        if [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
+            log "Lesion mask found. Mapping mask to ${OUTPUT_SPACES} and NaNing probabilistic maps..."
+            
+            cat << 'EOF_PYTHON' > "${OUT_DIR}/work/nan_masking.py"
 import sys
 import nibabel as nib
 import numpy as np
@@ -454,50 +518,133 @@ new_img = nib.Nifti1Image(prob_data, prob_img.affine, prob_img.header)
 nib.save(new_img, sys.argv[3])
 EOF_PYTHON
 
-        for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*probseg.nii.gz; do
-            [ -e "${PROB_MAP}" ] || continue
-            
-            PROB_MAP_NAME=$(basename "${PROB_MAP}")
-            
-            SPACE_TAG=$(echo "${PROB_MAP_NAME}" | grep -o 'space-[^_]*' || echo "")
-            if [ -z "${SPACE_TAG}" ]; then
-                log "Skipping ${PROB_MAP_NAME} (no standard space tag found)..."
-                continue
-            fi
-            SPACE=${SPACE_TAG#space-}
-            
-            TRANSFORM=$(ls "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*from-T1w_to-${SPACE}_mode-image_xfm.h5 2>/dev/null | head -n 1 || true)
-            
-            if [ -z "${TRANSFORM}" ]; then
-                log_warn "No T1w-to-${SPACE} transform found. Skipping ${PROB_MAP_NAME}..."
-                continue
-            fi
-            
-            NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_TYPE}roi.nii.gz"
-            
-            log "Registering lesion mask and adding NaNs to ${PROB_MAP_NAME}..."
-            
-            if antsApplyTransforms -d 3 \
-                -i "${LESION_MASK}" \
-                -r "${PROB_MAP}" \
-                -t "${TRANSFORM}" \
-                -n NearestNeighbor \
-                -o "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}"; then
- 
-                if python3 "${OUT_DIR}/work/nan_masking.py" \
-                    "${PROB_MAP}" \
-                    "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}" \
-                    "${FEAT_DIR}/${PROB_MAP_NAME}"; then
-                    log_ok "Saved NaN-masked map: features/${PROB_MAP_NAME}"
-                else
-                    log_err "Failed Python NaN masking for ${PROB_MAP_NAME}"
+            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*probseg.nii.gz; do
+                [ -e "${PROB_MAP}" ] || continue
+                
+                PROB_MAP_NAME=$(basename "${PROB_MAP}")
+                
+                SPACE_TAG=$(echo "${PROB_MAP_NAME}" | grep -o 'space-[^_]*' || echo "")
+                if [ -z "${SPACE_TAG}" ]; then
+                    log "Skipping ${PROB_MAP_NAME} (no standard space tag found)..."
+                    continue
                 fi
-            else
-                log_err "Failed ANTs registration for ${PROB_MAP_NAME}"
-            fi
-        done
-        
-        rm -f "${OUT_DIR}/work/nan_masking.py"
+                SPACE=${SPACE_TAG#space-}
+                
+                TRANSFORM=$(ls "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*from-T1w_to-${SPACE}_mode-image_xfm.h5 2>/dev/null | head -n 1 || true)
+                
+                if [ -z "${TRANSFORM}" ]; then
+                    log_warn "No T1w-to-${SPACE} transform found. Skipping ${PROB_MAP_NAME}..."
+                    continue
+                fi
+                
+                NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_TYPE}roi.nii.gz"
+                
+                log "Registering lesion mask and adding NaNs to ${PROB_MAP_NAME}..."
+                
+                if antsApplyTransforms -d 3 \
+                    -i "${LESION_MASK}" \
+                    -r "${PROB_MAP}" \
+                    -t "${TRANSFORM}" \
+                    -n NearestNeighbor \
+                    -o "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}"; then
+     
+                    if python3 "${OUT_DIR}/work/nan_masking.py" \
+                        "${PROB_MAP}" \
+                        "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}" \
+                        "${FEAT_DIR}/${PROB_MAP_NAME}" or die; then
+                        log_ok "Saved NaN-masked map: features/${PROB_MAP_NAME}"
+                    else
+                        log_err "Failed Python NaN masking for ${PROB_MAP_NAME}"
+                    fi
+                else
+                    log_err "Failed ANTs registration for ${PROB_MAP_NAME}"
+                fi
+            done
+            
+            rm -f "${OUT_DIR}/work/nan_masking.py"
+
+        else
+            log "No lesion mask found. Copying registered tissue segmentation maps to features..."
+            
+            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*probseg.nii.gz; do
+                if [ -e "${PROB_MAP}" ]; then
+                    PROB_MAP_NAME=$(basename "${PROB_MAP}")
+                    
+                    if echo "${PROB_MAP_NAME}" | grep -q 'space-'; then
+                        cp -p "${PROB_MAP}" "${FEAT_DIR}/${PROB_MAP_NAME}"
+                        log_ok "Copied registered map: features/${PROB_MAP_NAME}"
+                    else
+                        log "Skipping native/unregistered map: ${PROB_MAP_NAME}"
+                    fi
+                fi
+            done
+        fi
+    fi
+
+    FS_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
+
+    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ] && [ -d "${FS_DIR}" ]; then
+            log "Mapping native surface metrics to fsaverage for sub-${SUBJECT_LABEL}..."
+            
+            SUBJ_ID="sub-${SUBJECT_LABEL}"
+            FEAT_DIR="${OUT_DIR}/${SUBJ_ID}/features"
+            mkdir -p "${FEAT_DIR}"
+
+            export SUBJECTS_DIR="${FS_DIR}"
+
+            declare -A hemi_label=([lh]=L [rh]=R)
+
+            for hemi in lh rh; do
+                for metric in thickness sulc area curv volume; do
+                    
+                    if [ ! -f "${FS_DIR}/${SUBJ_ID}/surf/${hemi}.${metric}" ]; then
+                        log_warn "Native metric ${hemi}.${metric} not found. Skipping..."
+                        continue
+                    fi
+                    
+                    TMP_MGH="${FEAT_DIR}/tmp_${hemi}.${metric}.mgh"
+                    OUT_TMP="${FEAT_DIR}/tmp_${hemi}_${metric}.gii"
+                    OUT_GII="${FEAT_DIR}/${SUBJ_ID}_hemi-${hemi_label[$hemi]}_space-fsaverage_${metric}.shape.gii"
+
+                    if [[ "$metric" == "area" || "$metric" == "volume" ]]; then
+                        if ! mris_preproc \
+                            --s "${SUBJ_ID}" \
+                            --target fsaverage \
+                            --hemi "${hemi}" \
+                            --meas "${metric}" \
+                            --out "${TMP_MGH}"; then
+                            log_err "mris_preproc failed for ${hemi}.${metric}"
+                            continue 
+                        fi
+                    else
+                        if ! mri_surf2surf \
+                            --srcsubject "${SUBJ_ID}" \
+                            --trgsubject fsaverage \
+                            --hemi "${hemi}" \
+                            --sval "${FS_DIR}/${SUBJ_ID}/surf/${hemi}.${metric}" \
+                            --tval "${TMP_MGH}"; then
+                            log_err "mri_surf2surf failed for ${hemi}.${metric}"
+                            continue
+                        fi
+                    fi
+
+                    if [ -f "${TMP_MGH}" ]; then
+                        if ! mris_convert -c "${TMP_MGH}" "${FS_DIR}/fsaverage/surf/${hemi}.white" "${OUT_TMP}"; then
+                            log_err "mris_convert failed for ${hemi}.${metric}"
+                        fi
+                        
+                        mv "${OUT_TMP}" "${OUT_GII}"
+                        
+                        rm -f "${TMP_MGH}"
+                        rm -f "${OUT_TMP}"
+                    else
+                        log_err "Mapping failed for ${hemi}.${metric}"
+                    fi
+
+                done
+            done
+            rm -f "${FEAT_DIR}"/*.log
+            log_ok "Surface metrics mapped and converted to GIFTI"
     fi
 
     if [ "${CLEAN_WORK}" = "1" ]; then
