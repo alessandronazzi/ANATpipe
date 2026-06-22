@@ -1,7 +1,8 @@
+
 # -----------------------------------------------------------------
 # ANATpipe_cfg.txt - configuration for ANATpipe.sh
 # All values here can be overridden at call-time by env vars, e.g.:
-#   SURFACE_RECON=0 ./ANATpipe.sh /data/bids /data/derivatives
+#   SURFACE_RECON=0 ./run_anat.sh /data/bids /data/derivatives
 # -----------------------------------------------------------------
 
 # -- FreeSurfer ---------------------------------------------------
@@ -10,10 +11,15 @@
 
 FS_LICENSE=""
 
+# -- FastSurfer ---------------------------------------------------
 # Run FastSurfer surface reconstruction
 # Defaults to 0 if left empty, set to 1 to enable
 
 SURFACE_RECON="1"
+
+# Path to the FastSurfer .sif file
+
+SIF_FASTSURFER="/data/sw/fastsurfer-gpu.sif"
 
 # -- fMRIPrep ---------------------------------------------------
 # Path to the fMRIPrep .sif file
@@ -32,7 +38,7 @@ LESION_TYPE=""
 # Space-separated list of output spaces passed to --output-spaces
 # Defaults to "MNI152NLin6Asym:res-2" if left empty
 
-OUTPUT_SPACES=""
+OUTPUT_SPACES="MNI152NLin6Asym:res-2"
 
 # -- Pipeline behaviour -------------------------------------------
 # Print the fmriprep command without actually running it
