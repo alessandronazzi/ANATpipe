@@ -230,7 +230,7 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 |---|---|---|
 | `VBG_BIN` | *(empty)* | Path to the `KUL_VBG.sh` binary. If left empty, the script auto-discovers it from `PATH` |
 | `VBG_ENABLED` | `0` | Set to `1` to enable VBG. Only applies to subjects that have a matching lesion mask; subjects without one are handled according to `VBG_FALLBACK` |
-| `VBG_FALLBACK` | `1` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied (no mask, VBG failure, or patch-build failure); `0` = skip the subject entirely in those cases |
+| `VBG_FALLBACK` | `0` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied (no mask, VBG failure, or patch-build failure); `0` = skip the subject entirely in those cases |
 
 > **Note:** `VBG_ENABLED` defaults to `0` — VBG is opt-in, not opt-out. For healthy controls or cohorts with no lesions, leave it unset.
 
