@@ -2,12 +2,6 @@
   <img src="logo.png" style="width: 80%;" alt="">
 </figure>
 
-<style>
-  h1, h2 {
-    color: #01796F !important;
-  }
-</style>
-
 # **ANATpipe - Documentation & Tutorial**
 
 **fMRIPrep anatomical pipeline with Virtual Brain Grafting (VBG) and optional FastSurfer surface reconstruction**
