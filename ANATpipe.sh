@@ -382,15 +382,18 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
 
         VBG_FS_DIR="${VBG_OUT_DIR}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
         HAS_VBG_FS=0
-        if [[ " ${VBG_GRAFTED[*]} " =~ " ${SUBJECT_LABEL} " ]] && [ -d "${VBG_FS_DIR}" ]; then
+        HAS_STANDALONE_FS=0
+
+        if [ -f "${GRAFTED_T1W}" ] && [ -d "${VBG_FS_DIR}" ]; then
             HAS_VBG_FS=1
+        elif [ -d "${VBG_FS_DIR}" ] && [ ! -f "${GRAFTED_T1W}" ]; then
+            HAS_STANDALONE_FS=1
         fi
 
         STANDALONE_FS_DIR="${VBG_FS_DIR}"
-        HAS_STANDALONE_FS=0
 
-        if [ "${SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ]; then
-            log "No VBG surfaces available. Running standalone FastSurfer for ${SUBJECT_LABEL}..."
+        if [ "${SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ] && [ "${HAS_STANDALONE_FS}" = "0" ] && [ "${VBG_ENABLED}" = "0" ]; then
+            log "No VBG or standalone surfaces available. Running standalone FastSurfer for ${SUBJECT_LABEL}..."
             NATIVE_T1W=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"sub-${SUBJECT_LABEL}_T1w.nii* 2>/dev/null | head -n 1 || true)
 
             if [ -n "${NATIVE_T1W}" ] && [ -f "${NATIVE_T1W}" ]; then
@@ -429,7 +432,9 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             else
                 log_err "No T1w image found to run standalone FastSurfer for ${SUBJECT_LABEL}"
             fi
-        fi  
+        else
+            log "Using existing FastSurfer surfaces for ${SUBJECT_LABEL}"
+        fi 
 
         read -ra OUTPUT_SPACES_ARR <<< "${OUTPUT_SPACES}"
 
