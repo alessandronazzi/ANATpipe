@@ -2,10 +2,16 @@
   <img src="logo.png" style="width: 80%;" alt="">
 </figure>
 
+<style>
+  h1, h2 {
+    color: #01796F !important;
+  }
+</style>
+
 # **ANATpipe - Documentation & Tutorial**
 
-**fMRIPrep anatomical pipeline with Virtual Brain Grafting (VBG)**  
-Version 0.1 · May 2026
+**fMRIPrep anatomical pipeline with Virtual Brain Grafting (VBG) and optional FastSurfer surface reconstruction**
+Version 0.2 · July 2026
 
 ---
 
@@ -21,29 +27,36 @@ Version 0.1 · May 2026
 8. [Running as a Singularity container](#8-running-as-a-singularity-container)
 9. [Output structure](#9-output-structure)
 10. [Lesion NaN-masking](#10-lesion-nan-masking)
-11. [Frequently asked questions](#11-frequently-asked-questions)
+11. [Surface metric mapping to fsaverage](#11-surface-metric-mapping-to-fsaverage)
+12. [Frequently asked questions](#12-frequently-asked-questions)
 
 ---
 
 ## **1. Overview**
 
-`ANATpipe.sh` is a Bash orchestration script that runs the **fMRIPrep anatomical-only pipeline** on one or more BIDS subjects, with optional **Virtual Brain Grafting (VBG)** lesion inpainting for patients with focal damage (gliomas, stroke, etc.). Alternatives for lesion inpainting will be included in future versions of this pipeline (e.g. neuroLIT). 
+`ANATpipe.sh` is a Bash orchestration script that runs the **fMRIPrep anatomical-only pipeline** on one or more BIDS subjects, with two optional add-ons:
 
-**Why lesion inpainting?** Surface reconstruction and MNI normalisation are both sensitive to large lesions: missing or abnormal tissue misleads the algorithms and produces poor segmentations. VBG "heals" the T1w image by grafting healthy tissue into the lesion before running fMRIPrep. The original T1w in the BIDS directory is never modified.
+- **Virtual Brain Grafting (VBG)** lesion inpainting for patients with focal damage (gliomas, stroke, etc.), via `KUL_VBG.sh`.
+- **FastSurfer surface reconstruction**, either produced by VBG itself (on the grafted image) or run standalone by `ANATpipe.sh` directly (on the original image, when VBG isn't used or doesn't produce usable surfaces for a given subject).
 
-The usage of fMRIPrep and KUL_VBG **does not imply that the respective authors endorse or support this code**. 
+Alternatives for lesion inpainting will be included in future versions of this pipeline (e.g. neuroLIT).
+
+**Why lesion inpainting?** Surface reconstruction and MNI normalisation are both sensitive to large lesions: missing or abnormal tissue misleads the algorithms and produces poor segmentations. VBG "heals" the T1w image by grafting healthy tissue into the lesion before running fMRIPrep. The original T1w in the BIDS directory is never modified — a copy with the grafted image substituted in is built in a separate, temporary BIDS tree instead.
+
+The usage of fMRIPrep, KUL_VBG, and FastSurfer **does not imply that the respective authors endorse or support this code**.
 
 **What the script does, in order:**
 
 1. Loads settings from a config file (overridable via environment variables).
 2. Validates all required tools and paths.
-3. Writes a `.bidsfilter.json` so fMRIPrep picks up the correct T1w and lesion ROI.
+3. Writes a `.bidsfilter_<user>.json` so fMRIPrep picks up the correct T1w and lesion ROI.
 4. For each subject:
-   - Optionally runs VBG to produce a grafted T1w.
-   - Builds a patched BIDS tree (grafted T1w in place of the original).
-   - Runs fMRIPrep (Singularity) against the patched tree.
-   - Maps the lesion mask to each output space and NaN-masks the lesion from the tissue probability maps.
-   - Cleans up temporary files.
+   - Optionally runs VBG to produce a grafted T1w, and builds a patched BIDS tree with the grafted image in place of the original.
+   - If `SURFACE_RECON=1` and no usable FreeSurfer/FastSurfer surfaces exist yet for the subject (from VBG or a previous run), runs standalone FastSurfer on the (un-grafted) T1w.
+   - Runs fMRIPrep (Singularity) against the patched tree (or the original tree if VBG wasn't used), reusing any FastSurfer surfaces found.
+   - If the run produced an `.html` report: maps the lesion mask (if any) to each output space and NaN-masks the lesion from the tissue probability maps — or, if no lesion mask exists, copies the registered tissue probability maps to `features/` unmasked.
+   - If FastSurfer/VBG surfaces exist for the subject: maps native surface metrics (thickness, sulc, area, curv, volume) to fsaverage and saves them as GIFTI files in `features/`.
+   - Cleans up temporary/work files.
 5. Prints a run summary.
 
 ---
@@ -54,7 +67,7 @@ The usage of fMRIPrep and KUL_VBG **does not imply that the respective authors e
 BIDS directory
     └── sub-XX/anat/
             ├── sub-XX_T1w.nii.gz          ← original, never touched
-            └── sub-XX_space-T1w_lesion_edemacoreroi.nii.gz
+            └── sub-XX_space-T1w_lesion_edemacoreroi.nii.gz   (optional)
 
           ▼  (if VBG_ENABLED=1 and lesion mask found)*
 
@@ -68,25 +81,37 @@ build_patched_bids()
     └── <out>/vbg/sub-XX_patched_bids/
             └── sub-XX/anat/
                     ├── sub-XX_T1w.nii.gz  ← grafted image (replaces original)
-                    └── (all other anat files symlinked)
+                    └── (all other anat files copied, not symlinked)
+
+          ▼  (if SURFACE_RECON=1 and no usable surfaces exist yet)**
+
+FastSurfer
+    ├── via KUL_VBG.sh (-P 2), on the grafted image        [if VBG ran]
+    └── via standalone singularity call in ANATpipe.sh,    [if VBG didn't run / produced
+        on the original T1w                                 no usable surfaces for this subject]
 
           ▼
 
 fMRIPrep (Singularity)
-    ├── input  : patched BIDS (or original if VBG skipped)
+    ├── input  : patched BIDS (or original if VBG skipped/unavailable)
+    ├── surfaces : reused via --fs-subjects-dir if FastSurfer/VBG output exists,
+    │              otherwise --fs-no-reconall
     └── output : <out>/sub-XX/
 
-          ▼  (if fMRIPrep succeeded and lesion mask exists)
+          ▼  (if fMRIPrep produced sub-XX.html)
 
-antsApplyTransforms  → lesion mask warped to each output space
-python3 nan_masking  → NaN inserted into tissue probability maps at lesion voxels
+Lesion mask found?
+    ├── Yes → antsApplyTransforms + NaN-masking → features/*probseg.nii.gz (NaN at lesion)
+    └── No  → registered probseg maps copied as-is → features/*probseg.nii.gz (unmasked)
 
-          ▼
+          ▼  (if FastSurfer/VBG surfaces exist for the subject)
 
-<out>/sub-XX/features/*probseg.nii.gz   ← NaN-masked probability maps
-
-*If SURFACE_RECON=1 KUL_VBG.sh will also run FastSurfer surface reconstruction.
+mris_preproc / mri_surf2surf / mris_convert
+    → features/sub-XX_hemi-{L,R}_space-fsaverage_{thickness,sulc,area,curv,volume}.shape.gii
 ```
+
+\* Applies only to lesion cohorts running with `VBG_ENABLED=1`.
+\*\* `SURFACE_RECON=1` triggers FastSurfer *somewhere* in the pipeline — via VBG if VBG produced a grafted image, or via the standalone call otherwise. It does not run twice.
 
 ### **VBG fallback behaviour**
 
@@ -95,6 +120,7 @@ python3 nan_masking  → NaN inserted into tissue probability maps at lesion vox
 | No lesion mask found | Run standard fMRIPrep | Skip subject |
 | VBG exits with error | Run standard fMRIPrep | Mark as failed, skip |
 | Grafted file not found after VBG | Run standard fMRIPrep | Mark as failed, skip |
+| Patched BIDS tree fails to build | Run standard fMRIPrep | (same, treated as a build failure) |
 
 ---
 
@@ -102,13 +128,14 @@ python3 nan_masking  → NaN inserted into tissue probability maps at lesion vox
 
 ### **Required on the host**
 
-| Tool | Purpose |
-|---|---|
-| `singularity` | Run fMRIPrep container |
-| `antsApplyTransforms` | Warp lesion mask to output spaces |
-| `python3` + `nibabel` + `numpy` | NaN-mask tissue probability maps |
-| `KUL_VBG.sh` | Virtual Brain Grafting |
-
+| Tool | Purpose | Always required? |
+|---|---|---|
+| `singularity` | Run fMRIPrep (and standalone FastSurfer) containers | Yes |
+| `antsApplyTransforms` | Warp lesion mask to output spaces | Yes |
+| `python3` + `nibabel` + `numpy` | NaN-mask tissue probability maps | Yes |
+| `KUL_VBG.sh` | Virtual Brain Grafting | Only if `VBG_ENABLED=1` |
+| A FastSurfer Singularity image (`SIF_FASTSURFER`) | Standalone surface reconstruction | Only if `SURFACE_RECON=1` |
+| FreeSurfer binaries on `PATH` (`mris_preproc`, `mri_surf2surf`, `mris_convert`) | Mapping native surface metrics to fsaverage GIFTI | Only if FastSurfer/VBG surfaces exist for a subject |
 
 ### **BIDS layout expected**
 
@@ -122,7 +149,7 @@ bids_dir/
         └── sub-<label>_space-T1w_lesion_<LESION_TYPE>roi.nii.gz   ← only for VBG/cost function masking
 ```
 
-The lesion mask must be in T1w space and follow the naming pattern  
+The lesion mask must be in T1w space and follow the naming pattern
 `*<LESION_TYPE>roi.nii.gz` (e.g. `*edemacoreroi.nii.gz` for `LESION_TYPE=edemacore`).
 
 ---
@@ -144,6 +171,9 @@ antsApplyTransforms --version
 
 # 4. Verify Singularity is available
 singularity --version
+
+# 5. If SURFACE_RECON will be used, verify FreeSurfer is on PATH
+mris_preproc --version
 ```
 
 The config file is loaded automatically when it sits **next to the script**. You can also place it anywhere and point to it with `--config`.
@@ -165,19 +195,20 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 | Key | Default | Description |
 |---|---|---|
 | `FS_LICENSE` | `$FREESURFER_HOME/license.txt` | Path to the FreeSurfer license file |
-| `SURFACE_RECON` | `0` | Set to `1` to pass `-P 2` to VBG and run FastSurfer surface reconstruction on the grafted T1w before fMRIPrep |
+| `SURFACE_RECON` | `0` | Set to `1` to run FastSurfer surface reconstruction. If VBG runs and produces a grafted image, this passes `-P 2` to `KUL_VBG.sh` so it reconstructs on the grafted T1w. Otherwise (VBG disabled, or VBG fell back for a given subject), `ANATpipe.sh` runs FastSurfer standalone on the original T1w via `SIF_FASTSURFER`. |
+| `SIF_FASTSURFER` | *(empty)* | Path to the FastSurfer Singularity image. Required when `SURFACE_RECON=1`. |
 
 ### **fMRIPrep**
 
 | Key | Default | Description |
 |---|---|---|
-| `SIF_FMRI` | `-` | Path to the fMRIPrep Singularity image. Update this when upgrading fMRIPrep versions |
+| `SIF_FMRI` | *(empty, required)* | Path to the fMRIPrep Singularity image. Update this when upgrading fMRIPrep versions |
 
 ### **Lesion**
 
 | Key | Default | Description |
 |---|---|---|
-| `LESION_TYPE` | *(empty)* | Lesion mask type suffix. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients, `edemacore` is recommended for both VBG and cost-function masking |
+| `LESION_TYPE` | *(empty)* | Lesion mask type suffix. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients or healthy controls; `edemacore` is recommended for both VBG and cost-function masking |
 
 ### **Output**
 
@@ -191,15 +222,17 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 |---|---|---|
 | `DRY_RUN` | `0` | Set to `1` to print all commands without executing them |
 | `SKIP_EXISTING` | `1` | Set to `0` to re-run subjects whose `.html` summary report already exists in the output directory |
-| `CLEAN_WORK` | `1` | Set to `1` to delete the per-subject fMRIPrep/VBG work directories after each successful run, saving disk space |
+| `CLEAN_WORK` | `0` | Set to `1` to delete the per-subject fMRIPrep/VBG work directories after each subject, saving disk space |
 
 ### **Virtual Brain Grafting**
 
 | Key | Default | Description |
 |---|---|---|
-| `VBG_BIN` | `-` | Path to the `KUL_VBG.sh` binary, if left empty the script auto-discovers it from `PATH` |
-| `VBG_ENABLED` | `1` | Set to `1` to enable VBG for all subjects; Subjects without a lesion mask are handled according to `VBG_FALLBACK` |
-| `VBG_FALLBACK` | `0` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied; `0` = skip the subject entirely |
+| `VBG_BIN` | *(empty)* | Path to the `KUL_VBG.sh` binary. If left empty, the script auto-discovers it from `PATH` |
+| `VBG_ENABLED` | `0` | Set to `1` to enable VBG. Only applies to subjects that have a matching lesion mask; subjects without one are handled according to `VBG_FALLBACK` |
+| `VBG_FALLBACK` | `1` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied (no mask, VBG failure, or patch-build failure); `0` = skip the subject entirely in those cases |
+
+> **Note:** `VBG_ENABLED` defaults to `0` — VBG is opt-in, not opt-out. For healthy controls or cohorts with no lesions, leave it unset.
 
 ---
 
@@ -257,8 +290,8 @@ Then pass the file as the only subject argument:
 # Dry run to check what would execute
 DRY_RUN=1 ./ANATpipe.sh /data/bids /data/derivatives
 
-# Disable VBG for a quick test
-VBG_ENABLED=0 ./ANATpipe.sh /data/bids /data/derivatives sub-01
+# Enable VBG for a lesion cohort
+VBG_ENABLED=1 ./ANATpipe.sh /data/bids /data/derivatives sub-01
 
 # Enable surface reconstruction
 SURFACE_RECON=1 ./ANATpipe.sh /data/bids /data/derivatives
@@ -266,7 +299,7 @@ SURFACE_RECON=1 ./ANATpipe.sh /data/bids /data/derivatives
 
 ### **SLURM integration**
 
-The script reads `$SLURM_CPUS_PER_TASK` automatically and passes it to fMRIPrep `--nthreads` and `--omp-nthreads`, and to VBG `-n`. A minimal SLURM job script:
+The script reads `$SLURM_CPUS_PER_TASK` automatically and passes it to fMRIPrep `--nthreads`/`--omp-nthreads`, to VBG `-n`, and to standalone FastSurfer `--threads`. A minimal SLURM job script:
 
 ```bash
 #!/bin/bash
@@ -305,8 +338,8 @@ Open `ANATpipe_cfg.txt` and set:
 FS_LICENSE="/path/to/freesurfer/license.txt"
 LESION_TYPE="edemacore"
 VBG_ENABLED=1
-VBG_FALLBACK=0       
-SURFACE_RECON=0      
+VBG_FALLBACK=0
+SURFACE_RECON=0
 SKIP_EXISTING=1
 CLEAN_WORK=1
 ```
@@ -341,7 +374,7 @@ At the end of the run the script prints a colour-coded summary:
 -------------------------------------------------------------
 ```
 
-A subject appearing in both **Succeeded** and **VBG grafted** means VBG ran cleanly and fMRIPrep used the grafted image. A subject in **VBG no-mask** ran the standard pipeline (or VBG failed with fallback enabled).
+A subject appearing in both **Succeeded** and **VBG grafted** means VBG ran cleanly and fMRIPrep used the grafted image. A subject in **VBG no-mask** ran the standard pipeline (or VBG failed/patch-building failed with fallback enabled).
 
 ### **Step 6 - Inspect outputs**
 
@@ -363,11 +396,11 @@ cat /data/derivatives/logs/XX_*.log
 
 ## **8. Running as a Singularity container**
 
-**In a future version**, the entire pipeline will be packaged into a single `.sif` image so that ANTs, Python, and the script itself travel together and run on any system with Singularity.
+**Status: not yet implemented.** `ANATpipe.sh` currently runs as a plain Bash script on the host and calls out to `singularity` itself for fMRIPrep and FastSurfer — it is not packaged as a container. The example below describes the **planned** interface for a future `ANATpipe.sif`, so the entire pipeline (ANTs, Python, and the script itself) can travel together and run on any system with Singularity. Do not attempt to run these commands until this section is updated to confirm the image exists.
 
-### **Run the container**
+### **Planned: running the container**
 
-The container needs to reach several resources that live outside it: the host's `singularity` binary (for the nested fMRIPrep call), KUL_VBG, all subject data, and the fMRIPrep `.sif`. Bind-mount them all:
+The container will need to reach several resources that live outside it: the host's `singularity` binary (for the nested fMRIPrep/FastSurfer calls), KUL_VBG, all subject data, and the fMRIPrep/FastSurfer `.sif` images. These would be bind-mounted in, for example:
 
 ```bash
 singularity run \
@@ -379,9 +412,7 @@ singularity run \
     sub-GMUNIPD0099
 ```
 
-The single `--bind /data:/data` covers the BIDS directory, output directory, fMRIPrep `.sif`, VBG binary, and subject data - since they all live under `/data` in this exemplar setup.
-
-### **Inline config overrides still work**
+### **Planned: inline config overrides**
 
 ```bash
 DRY_RUN=1 singularity run \
@@ -391,7 +422,7 @@ DRY_RUN=1 singularity run \
     /data/bids /data/derivatives sub-01
 ```
 
-### **Custom config from outside the container**
+### **Planned: custom config from outside the container**
 
 ```bash
 singularity run \
@@ -416,24 +447,30 @@ singularity run \
 │   │   ├── *probseg.nii.gz                  ← tissue probability maps (original)
 │   │   └── *xfm.h5                          ← T1w→MNI transforms
 │   └── features/
-│       └── *probseg.nii.gz                  ← NaN-masked probability maps
+│       ├── *probseg.nii.gz                  ← NaN-masked (if lesion mask found) or
+│       │                                        unmasked-but-registered (if not) probability maps
+│       └── *_hemi-{L,R}_space-fsaverage_{thickness,sulc,area,curv,volume}.shape.gii
+│                                             ← surface metrics on fsaverage, only if
+│                                               FastSurfer/VBG surfaces exist for this subject
 ├── logs/
 │   └── <label>_YYYYMMDD_HHMMSS.log
 ├── vbg/
-│   ├── <label>/                             ← VBG proc and output
+│   ├── <label>/                             ← VBG proc and output (only if VBG ran)
 │   │   ├── proc_VBG/
 │   │   └── output_VBG/
-│   └── <label>_patched_bids/               ← temporary (deleted after run)
+│   └── <label>_patched_bids/                ← temporary (deleted after each subject)
 └── work/                                    ← fMRIPrep working directory
 ```
 
-> `features/` contains the same *probseg.nii.gz files as `anat/` but with NaN voxels at the lesion site.
+> `features/` always exists once a subject has an `.html` report — its exact contents (NaN-masked vs. unmasked probseg maps, plus GIFTI surface files) depend on whether a lesion mask and/or FastSurfer surfaces are available for that subject. See §10 and §11.
 
 ---
 
 ## **10. Lesion NaN-masking**
 
-After fMRIPrep finishes, the script automatically:
+Once a subject has produced `sub-<label>.html` (this run or a previous one), the script always processes its tissue probability maps into `features/` — what it does depends on whether a lesion mask is available:
+
+**If a lesion mask matching `*<LESION_TYPE>roi.nii.gz` exists** in the subject's original anat directory:
 
 1. Finds every `*probseg.nii.gz` in `sub-<label>/anat/` that has a `space-` tag.
 2. Looks for the corresponding `from-T1w_to-<space>_mode-image_xfm.h5` transform.
@@ -441,38 +478,49 @@ After fMRIPrep finishes, the script automatically:
 4. Runs a small Python script that sets all voxels inside the lesion to `NaN` in the probability map.
 5. Saves the result to `sub-<label>/features/`.
 
-Maps where no matching transform is found are skipped with a warning. The original files in `anat/` are never modified.
+Maps where no matching transform is found are skipped with a warning.
 
-This step is **only triggered when all of the following are true:**
+**If no lesion mask exists** (healthy controls, `LESION_TYPE` empty, or a lesion cohort subject with no mask on disk): the registered (`space-` tagged) probability maps are copied as-is into `sub-<label>/features/`, with **no** NaN-masking. Native/unregistered maps are skipped. This means `features/` is populated for every subject with a completed run, not only lesion-cohort subjects.
 
-- fMRIPrep exited successfully.
-- `LESION_TYPE` is set (non-empty).
-- A lesion mask matching `*<LESION_TYPE>roi.nii.gz` exists in the subject's anat directory.
+The original files in `anat/` are never modified in either case.
 
 ---
 
-## **11. Frequently asked questions**
+## **11. Surface metric mapping to fsaverage**
 
-**Can I run this without VBG (healthy subjects)?**  
-Yes. Set `VBG_ENABLED=0` in the config and leave `LESION_TYPE` empty. The script will run standard fMRIPrep with no grafting and no NaN-masking.
+If FastSurfer/VBG surfaces exist for a subject (`output_VBG/sub-<label>/sub-<label>fastsurfer/sub-<label>/surf/`) and the subject has an `.html` report, the script maps native surface metrics to fsaverage:
 
-**Will the original T1w be modified?**  
-Never. The grafted image is written to `<out_dir>/vbg/<label>/` and placed into a temporary patched BIDS tree. The original BIDS directory is only written to once: when the `.bidsfilter.json` is created at its root. Subject data is never touched.
+1. For `thickness`, `sulc`, and `curv`: `mri_surf2surf` resamples the native metric directly to fsaverage.
+2. For `area` and `volume`: `mris_preproc` is used instead (these metrics require areal, not point-wise, resampling).
+3. `mris_convert` converts the resampled `.mgh` output to GIFTI, using the fsaverage white surface as the geometry reference.
+4. Output: `sub-<label>/features/sub-<label>_hemi-{L,R}_space-fsaverage_<metric>.shape.gii`, for each hemisphere and metric where the native file was found.
 
-**What if only some of my subjects have lesion masks?**  
-Set `VBG_FALLBACK=1`. Subjects with a lesion mask go through VBG; subjects without one fall back to the standard pipeline automatically.
+Metrics whose native file is missing are skipped with a warning; a failed conversion for one hemisphere/metric does not stop the others from being processed, and does not block later subjects.
 
-**Can I run multiple subjects in parallel?**  
-The script itself is serial - it processes subjects one after another. For parallelism, submit one SLURM job per subject, each calling the script in targeted mode with a single subject label.
+---
 
-**How do I update the fMRIPrep version?**  
-Change the `SIF_FMRI` path at the top of the script to point to the new `.sif` file. Nothing else needs to change.
+## **12. Frequently asked questions**
 
-**The VBG grafted T1w from a previous run already exists. Will VBG run again?**  
+**Can I run this without VBG (healthy subjects)?**
+Yes — this is the default. `VBG_ENABLED` defaults to `0`, so unless you explicitly set `VBG_ENABLED=1`, the script runs standard fMRIPrep with no grafting. Leave `LESION_TYPE` empty. Note that `features/` will still be populated with unmasked, registered tissue probability maps (see §10) — there just won't be any NaN-masking.
+
+**Will the original T1w be modified?**
+Never. The grafted image is written to `<out_dir>/vbg/<label>/` and placed into a temporary patched BIDS tree (built with copies, not symlinks). The original BIDS directory is only written to once: when `.bidsfilter_<user>.json` is created at its root. Subject data itself is never touched.
+
+**What if only some of my subjects have lesion masks?**
+Leave `VBG_FALLBACK=1` (the default). Subjects with a lesion mask go through VBG; subjects without one fall back to the standard pipeline automatically. Set it to `0` only if you want subjects without a mask to be skipped entirely instead.
+
+**Can I run multiple subjects in parallel?**
+The script itself is serial — it processes subjects one after another. For parallelism, submit one SLURM job per subject, each calling the script in targeted mode with a single subject label.
+
+**How do I update the fMRIPrep version?**
+Change the `SIF_FMRI` path (config or inline override) to point to the new `.sif` file. Nothing else needs to change.
+
+**The VBG grafted T1w from a previous run already exists. Will VBG run again?**
 No. At the start of each subject loop the script checks for an existing grafted file matching `VBG_OUTPUT_PATTERN`. If found, it skips VBG and goes straight to building the patched BIDS tree and running fMRIPrep.
 
-**What does `CLEAN_WORK=1` delete exactly?**  
-It deletes only the per-subject sub-workflow directories:  
-`<out_dir>/work/fmriprep_*_wf/sub_<label>_wf`  
-`<out_dir>/vbg/proc_VBG/sub-<label>`
-The top-level work directories are left intact.
+**What does `CLEAN_WORK=1` delete exactly?**
+It deletes only the per-subject sub-workflow directories:
+`<out_dir>/work/fmriprep_*_wf/sub_<label>_wf`
+`<out_dir>/vbg/<label>/proc_VBG`
+The top-level work directories, and everything under `<out_dir>/vbg/<label>/output_VBG`, are left intact.
