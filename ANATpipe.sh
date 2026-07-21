@@ -40,6 +40,7 @@ USER_LESION_TYPE="${LESION_TYPE:-}"
 USER_SIF_FMRI="${SIF_FMRI:-}"
 USER_VBG_BIN="${VBG_BIN:-}"
 USER_SIF_FASTSURFER="${SIF_FASTSURFER:-}"
+USER_TEMPLATEFLOW_DIR="${TEMPLATEFLOW_DIR:-}"
     
 VBG_OUTPUT_PATTERN="*T1_nat_filled.nii*"
 
@@ -69,6 +70,7 @@ fi
 [ -n "${USER_SIF_FMRI}" ]            && SIF_FMRI="${USER_SIF_FMRI}"
 [ -n "${USER_VBG_BIN}" ]             && VBG_BIN="${USER_VBG_BIN}"
 [ -n "${USER_SIF_FASTSURFER}" ]      && SIF_FASTSURFER="${USER_SIF_FASTSURFER}"
+[ -n "${USER_TEMPLATEFLOW_DIR}" ]    && TEMPLATEFLOW_DIR="${USER_TEMPLATEFLOW_DIR}"
 
 : "${SURFACE_RECON:=0}"
 : "${OUTPUT_SPACES:=MNI152NLin6Asym:res-2}"
@@ -81,6 +83,7 @@ fi
 : "${LESION_TYPE:=}"
 : "${VBG_BIN:=$(command -v KUL_VBG.sh 2>/dev/null || true)}"
 : "${SIF_FASTSURFER:=}"
+: "${TEMPLATEFLOW_DIR:=}"
 
 if [ "$#" -lt 2 ]; then
     echo -e "${BOLD}Usage:${NC} $0 [--config <cfg>] <bids_dir> <out_dir> [sub-01 sub-02 ...]"
@@ -170,6 +173,7 @@ echo -e "  VBG enabled     : ${VBG_ENABLED}"
 if [ "${VBG_ENABLED}" = "1" ]; then
 echo -e "  VBG lesion dir  : ${VBG_LESION_DIR}"
 echo -e "  VBG fallback    : ${VBG_FALLBACK}"
+echo -e "  TemplateFlow dir: ${TEMPLATEFLOW_DIR:-(unset - fMRIPrep will download as needed)}"
 fi
 echo -e "${BOLD}-------------------------------------------------------------${NC}"
 echo
@@ -259,6 +263,8 @@ else
 fi
 
 for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
+
+    start_t=$(date +%s)
 
     SUBJECT_LABEL="${SUBJECT_LABEL#sub-}"
     SUB_LOG="${OUT_DIR}/logs/${SUBJECT_LABEL}_$(date '+%Y%m%d_%H%M%S').log"
@@ -382,25 +388,25 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
 
         VBG_FS_DIR="${VBG_OUT_DIR}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
         HAS_VBG_FS=0
-        HAS_STANDALONE_FS=0
-
-        if [ -f "${GRAFTED_T1W}" ] && [ -d "${VBG_FS_DIR}" ]; then
+        if [[ " ${VBG_GRAFTED[*]} " =~ " ${SUBJECT_LABEL} " ]] && [ -d "${VBG_FS_DIR}" ]; then
             HAS_VBG_FS=1
-        elif [ -d "${VBG_FS_DIR}" ] && [ ! -f "${GRAFTED_T1W}" ]; then
-            HAS_STANDALONE_FS=1
         fi
 
         STANDALONE_FS_DIR="${VBG_FS_DIR}"
+        HAS_STANDALONE_FS=0
 
-        if [ "${SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ] && [ "${HAS_STANDALONE_FS}" = "0" ] && [ "${VBG_ENABLED}" = "0" ]; then
-            log "No VBG or standalone surfaces available. Running standalone FastSurfer for ${SUBJECT_LABEL}..."
+        if [ "${SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ] && [ "${VBG_ENABLED}" = "0" ]; then
+            log "No VBG surfaces available. Running standalone FastSurfer for ${SUBJECT_LABEL}..."
             NATIVE_T1W=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"sub-${SUBJECT_LABEL}_T1w.nii* 2>/dev/null | head -n 1 || true)
+            
+            GEN_TMP="${TMPDIR:-/tmp}"
 
             if [ -n "${NATIVE_T1W}" ] && [ -f "${NATIVE_T1W}" ]; then
                 mkdir -p "${STANDALONE_FS_DIR}"
                 
                 FS_CMD=(
-                    singularity run 
+                    singularity run
+                    -B "${GEN_TMP}"
                     -B "${EFFECTIVE_BIDS_DIR}:/data"
                     -B "${STANDALONE_FS_DIR}:/output"
                     -B "$(dirname "${FS_LICENSE}"):/fs_license"
@@ -432,9 +438,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             else
                 log_err "No T1w image found to run standalone FastSurfer for ${SUBJECT_LABEL}"
             fi
-        else
-            log "Using existing FastSurfer surfaces for ${SUBJECT_LABEL}"
-        fi 
+        fi  
 
         read -ra OUTPUT_SPACES_ARR <<< "${OUTPUT_SPACES}"
 
@@ -444,6 +448,12 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
         -B "${OUT_DIR}/work":/work
         -B "$(dirname "${FS_LICENSE}")":/license
         )
+
+        FMRIPREP_ENV_ARGS=()
+        if [ -n "${TEMPLATEFLOW_DIR}" ]; then
+            SINGULARITY_BINDS+=(-B "${TEMPLATEFLOW_DIR}":/templateflow)
+            FMRIPREP_ENV_ARGS+=(--env TEMPLATEFLOW_HOME=/templateflow)
+        fi
 
         FMRIPREP_ARGS=(
             /bids /deriv participant
@@ -472,7 +482,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             FMRIPREP_ARGS+=(--fs-no-reconall)
         fi
 
-        FMRIPREP_CMD=(singularity run "${SINGULARITY_BINDS[@]}" "${SIF_FMRI}" "${FMRIPREP_ARGS[@]}")
+        FMRIPREP_CMD=(singularity run "${FMRIPREP_ENV_ARGS[@]}" "${SINGULARITY_BINDS[@]}" "${SIF_FMRI}" "${FMRIPREP_ARGS[@]}")
 
         if [ "${DRY_RUN}" = "1" ]; then
             log "[DRY RUN] Would run fMRIPrep:"
@@ -655,6 +665,15 @@ EOF_PYTHON
     if [ "${CLEAN_WORK}" = "1" ]; then
         log "Cleaning work directory for ${SUBJECT_LABEL}..."
         rm -rf "${OUT_DIR}/work/fmriprep_"*"_wf/sub_${SUBJECT_LABEL}_wf"
+	
+        VBG_PROC_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}/proc_VBG"
+        if [ -d "${VBG_PROC_DIR}" ]; then
+            mkdir -p "${OUT_DIR}/logs/vbg"
+            find "${VBG_PROC_DIR}" -maxdepth 2 -name "KUL_VBG_prep_log_*.txt" -print0 | while IFS= read -r -d '' log_file; do
+                cp -p "${log_file}" "${OUT_DIR}/logs/vbg/sub-${SUBJECT_LABEL}_$(basename "${log_file}")"
+            done
+        fi
+
         rm -rf "${OUT_DIR}/vbg/${SUBJECT_LABEL}/proc_VBG"
     fi
 
@@ -663,6 +682,14 @@ EOF_PYTHON
         rm -rf "${PATCHED_BIDS}"
     fi
 
+    end_t=$(date +%s)
+    run_time_m=$(( (end_t - start_t) / 60 ))
+    run_time_h=($(echo "scale=4; (${run_time_m}/60)" | bc ))
+    echo
+    echo -e "${BOLD}-----------------------------------------------------------${NC}"
+    echo -e "${BOLD} Subject ${SUBJECT_LABEL} completed in ${run_time_h} hours ${NC}"
+    echo -e "${BOLD}-----------------------------------------------------------${NC}"
+    echo
 done
 
 echo
