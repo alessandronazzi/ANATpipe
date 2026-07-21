@@ -15,16 +15,16 @@ FS_LICENSE=""
 # Run FastSurfer surface reconstruction
 # Defaults to 0 if left empty, set to 1 to enable
 
-SURFACE_RECON="1"
+SURFACE_RECON=""
 
 # Path to the FastSurfer .sif file
 
-SIF_FASTSURFER="/data/sw/fastsurfer-gpu.sif"
+SIF_FASTSURFER=""
 
 # -- fMRIPrep ---------------------------------------------------
 # Path to the fMRIPrep .sif file
 
-SIF_FMRI="/data/corbetta/Clinical_connectome/sif/fmriprep-25.2.5.sif"
+SIF_FMRI=""
 
 # -- Lesion -------------------------------------------------------
 # Type of lesion mask to be used by cost-function masking and/or by VBG.
@@ -34,11 +34,17 @@ SIF_FMRI="/data/corbetta/Clinical_connectome/sif/fmriprep-25.2.5.sif"
 
 LESION_TYPE=""
 
+# -- TemplateFlow -------------------------------------------------------
+# Path to the TemplateFlow folder
+# Leave empty to let fMRIPrep handle the download
+
+TEMPLATEFLOW_DIR=""
+
 # -- Output -------------------------------------------------------
 # Space-separated list of output spaces passed to --output-spaces
 # Defaults to "MNI152NLin6Asym:res-2" if left empty
 
-OUTPUT_SPACES="MNI152NLin6Asym:res-2"
+OUTPUT_SPACES=""
 
 # -- Pipeline behaviour -------------------------------------------
 # Print the fmriprep command without actually running it
@@ -80,7 +86,7 @@ CLEAN_WORK=1
 # Path to the KUL_VBG.sh binary
 # Auto-discovered from PATH if left empty, override here or at call-time
 
-VBG_BIN="/data/sw/KUL_VBG/KUL_VBG.sh"
+VBG_BIN=""
 
 # Enable VBG for all subjects
 # Defaults to 0 if left empty, set to 1 to enable
