@@ -204,6 +204,12 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 |---|---|---|
 | `LESION_TYPE` | *(empty)* | Lesion mask type suffix. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients or healthy controls; `edemacore` is recommended for both VBG and cost-function masking |
 
+### **TemplateFlow**
+
+| Key | Default | Description |
+|---|---|---|
+| `TEMPLATEFLOW_DIR` | *(empty)* | Path to the TemplateFlow folder. Leave empty to let fMRIPrep handle the download |
+
 ### **Output**
 
 | Key | Default | Description |
