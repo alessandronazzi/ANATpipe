@@ -27,6 +27,7 @@ log_err()  { echo -e "${RED}[$(date '+%H:%M:%S')]${NC} $*" >&2; }
 die()      { log_err "$*"; exit 1; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${USER:=$(id -un)}"
 
 USER_SURFACE_RECON="${SURFACE_RECON:-}"
 USER_OUTPUT_SPACES="${OUTPUT_SPACES:-}"
@@ -41,6 +42,7 @@ USER_SIF_FMRI="${SIF_FMRI:-}"
 USER_VBG_BIN="${VBG_BIN:-}"
 USER_SIF_FASTSURFER="${SIF_FASTSURFER:-}"
 USER_TEMPLATEFLOW_DIR="${TEMPLATEFLOW_DIR:-}"
+USER_SESSIONS_FILTER="${SESSIONS_FILTER:-}"
     
 VBG_OUTPUT_PATTERN="*T1_nat_filled.nii*"
 
@@ -71,6 +73,7 @@ fi
 [ -n "${USER_VBG_BIN}" ]             && VBG_BIN="${USER_VBG_BIN}"
 [ -n "${USER_SIF_FASTSURFER}" ]      && SIF_FASTSURFER="${USER_SIF_FASTSURFER}"
 [ -n "${USER_TEMPLATEFLOW_DIR}" ]    && TEMPLATEFLOW_DIR="${USER_TEMPLATEFLOW_DIR}"
+[ -n "${USER_SESSIONS_FILTER}" ]     && SESSIONS_FILTER="${USER_SESSIONS_FILTER}"
 
 : "${SURFACE_RECON:=0}"
 : "${OUTPUT_SPACES:=MNI152NLin6Asym:res-2}"
@@ -84,6 +87,7 @@ fi
 : "${VBG_BIN:=$(command -v KUL_VBG.sh 2>/dev/null || true)}"
 : "${SIF_FASTSURFER:=}"
 : "${TEMPLATEFLOW_DIR:=}"
+: "${SESSIONS_FILTER:=}"
 
 if [ "$#" -lt 2 ]; then
     echo -e "${BOLD}Usage:${NC} $0 [--config <cfg>] <bids_dir> <out_dir> [sub-01 sub-02 ...]"
@@ -142,6 +146,35 @@ for sub in "${SUBJECTS[@]}"; do
     [ -d "${BIDS_DIR}/sub-${sub}" ] || log_warn "Subject folder missing: ${BIDS_DIR}/sub-${sub}"
 done
 
+read -ra SESSIONS_FILTER_ARR <<< "${SESSIONS_FILTER}"
+
+declare -a SUBJECT_SESSIONS=()
+for sub in "${SUBJECTS[@]}"; do
+    mapfile -t sub_sessions < <(
+        find "${BIDS_DIR}/sub-${sub}" -maxdepth 1 -mindepth 1 -type d -name 'ses-*' 2>/dev/null \
+            | sed 's|.*/ses-||' | sort
+    )
+
+    if [ ${#sub_sessions[@]} -eq 0 ]; then
+        SUBJECT_SESSIONS+=("${sub}:")
+        continue
+    fi
+
+    for ses in "${sub_sessions[@]}"; do
+        if [ ${#SESSIONS_FILTER_ARR[@]} -gt 0 ]; then
+            keep=0
+            for want in "${SESSIONS_FILTER_ARR[@]}"; do
+                [ "${ses}" = "${want#ses-}" ] && keep=1 && break
+            done
+            [ "${keep}" -eq 1 ] || continue
+        fi
+        SUBJECT_SESSIONS+=("${sub}:${ses}")
+    done
+done
+
+[ ${#SUBJECT_SESSIONS[@]} -gt 0 ] || die "No subject/session combinations to process (check SESSIONS_FILTER)"
+log "Session discovery: ${#SUBJECT_SESSIONS[@]} subject/session run(s) queued"
+
 echo -e "\e[1m"
 cat << 'EOF'
  ______  __  __  ______  ______                              
@@ -163,8 +196,14 @@ echo -e "  Config          : ${CONFIG_FILE}"
 echo -e "  BIDS dir        : ${BIDS_DIR}"
 echo -e "  Output          : ${OUT_DIR}"
 echo -e "  Subjects        : ${SUBJECTS[*]}"
+echo -e "  Sessions filter : ${SESSIONS_FILTER:-(all discovered sessions)}"
+echo -e "  Sub/ses runs    : ${#SUBJECT_SESSIONS[@]}"
 echo -e "  Output spaces   : ${OUTPUT_SPACES}"
+if [ "${SURFACE_RECON}" = "1" ]; then
+echo -e "  Surface recon   : ${SURFACE_RECON} (per subject/session, gated on native T1w <=1mm isovoxel resolution)"
+else
 echo -e "  Surface recon   : ${SURFACE_RECON}"
+fi
 echo -e "  Dry run         : ${DRY_RUN}"
 echo -e "  Skip existing   : ${SKIP_EXISTING}"
 echo -e "  Clean work      : ${CLEAN_WORK}"
@@ -198,20 +237,22 @@ declare -a VBG_NO_MASK=()
 # ------------------------------------------------------------------------------
 
 build_patched_bids() {
-    local ORIG_BIDS="$1" SUB="$2" GRAFTED="$3" DEST="$4"
+    local ORIG_BIDS="$1" SUB="$2" GRAFTED="$3" DEST="$4" SES_SUBPATH="${5:-}"
 
     rm -rf "${DEST:?}/${SUB:?}"
-    mkdir -p "${DEST}/${SUB}/anat"
+    mkdir -p "${DEST}/${SUB}${SES_SUBPATH}/anat"
 
-    for f in "${ORIG_BIDS}"/{dataset_description.json,README,CHANGES,participants.tsv,participants.json,.bidsignore,.bidsfilter_${USER}.json}; do
+    for f in "${ORIG_BIDS}"/{dataset_description.json,README,CHANGES,participants.tsv,participants.json,.bidsignore}; do
         [ -e "$f" ] && cp -p "$f" "${DEST}/$(basename "$f")"
     done
+    
+    [ -n "${BIDS_FILTER_FILE:-}" ] && [ -e "${BIDS_FILTER_FILE}" ] && cp -p "${BIDS_FILTER_FILE}" "${DEST}/$(basename "${BIDS_FILTER_FILE}")"
 
-    local ORIG_ANAT="${ORIG_BIDS}/${SUB}/anat"
-    
+    local ORIG_ANAT="${ORIG_BIDS}/${SUB}${SES_SUBPATH}/anat"
+
     local T1W_BASENAME
-    T1W_BASENAME=$(find "${ORIG_ANAT}" -maxdepth 1 -name "*${SUB}_T1w.nii*" 2>/dev/null | head -n 1 | xargs basename 2>/dev/null || true)
-    
+    T1W_BASENAME=$(find "${ORIG_ANAT}" -maxdepth 1 -name "*${SUB}*T1w.nii*" 2>/dev/null | head -n 1 | xargs basename 2>/dev/null || true)
+
     if [ -z "${T1W_BASENAME}" ]; then
         log_warn "build_patched_bids: no *_T1w.nii* found in ${ORIG_ANAT}"
         return 1
@@ -231,16 +272,113 @@ build_patched_bids() {
             continue
         fi
         
-        cp -p "$f" "${DEST}/${SUB}/anat/${FNAME}"
+        cp -p "$f" "${DEST}/${SUB}${SES_SUBPATH}/anat/${FNAME}"
     done
 
-    cp -p "${GRAFTED}" "${DEST}/${SUB}/anat/${T1W_BASENAME}"
+    cp -p "${GRAFTED}" "${DEST}/${SUB}${SES_SUBPATH}/anat/${T1W_BASENAME}"
 
 }
+
+# ------------------------------------------------------------------------------
+# Helper: is_isovoxel_1mm
+#   Checks whether a T1w image has isotropic ("isovoxel") resolution of
+#   1.5mm or finer (i.e. every voxel dimension <= 1.5mm, and the dimensions
+#   are equal to within a small tolerance)
+#
+#   Arguments:
+#     $1  T1W_PATH   - path to a NIfTI T1w image
+#
+#   Returns 0 (true) if the resolution qualifies, 1 (false) otherwise.
+# ------------------------------------------------------------------------------
+
+is_isovoxel_1mm() {
+    local T1W_PATH="$1"
+    python3 - "${T1W_PATH}" << 'EOF_PYTHON'
+import sys
+import nibabel as nib
+
+img = nib.load(sys.argv[1])
+zooms = img.header.get_zooms()[:3]
+
+MAX_RES = 1.5 + 1e-3   
+ISO_TOL = 0.5          
+
+within_res = all(z <= MAX_RES for z in zooms)
+is_iso = (max(zooms) - min(zooms)) <= ISO_TOL
+
+sys.exit(0 if (within_res and is_iso) else 1)
+EOF_PYTHON
+}
 echo
-log "Generating .bidsfilter.json..."
-BIDS_FILTER_FILE="${BIDS_DIR}/.bidsfilter_${USER}.json"
-cat << EOF > "${BIDS_FILTER_FILE}"
+
+for PAIR in "${SUBJECT_SESSIONS[@]}"; do
+
+    start_t=$(date +%s)
+
+    SUBJECT_LABEL="${PAIR%%:*}"
+    SUBJECT_LABEL="${SUBJECT_LABEL#sub-}"
+    SESSION_LABEL="${PAIR#*:}"
+    SESSION_LABEL="${SESSION_LABEL#ses-}"
+
+    if [ -n "${SESSION_LABEL}" ]; then
+        HAS_SESSION=1
+        SES_PATH="/ses-${SESSION_LABEL}"          
+        SES_TAG="_ses-${SESSION_LABEL}"           
+        SUBSES_LABEL="${SUBJECT_LABEL}/ses-${SESSION_LABEL}"  
+        SUBSES_FLAT="${SUBJECT_LABEL}_ses-${SESSION_LABEL}"   
+    else
+        HAS_SESSION=0
+        SES_PATH=""
+        SES_TAG=""
+        SUBSES_LABEL="${SUBJECT_LABEL}"
+        SUBSES_FLAT="${SUBJECT_LABEL}"
+    fi
+
+    SUB_LOG="${OUT_DIR}/logs/${SUBSES_FLAT}_$(date '+%Y%m%d_%H%M%S').log"
+
+    VBG_OUT_DIR=""
+    PATCHED_BIDS=""
+
+    log "Subject: ${SUBSES_LABEL}"
+
+    EFFECTIVE_SURFACE_RECON="${SURFACE_RECON}"
+    if [ "${SURFACE_RECON}" = "1" ]; then
+        NATIVE_T1W_CHECK=$(find "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat" -maxdepth 1 -name "sub-${SUBJECT_LABEL}${SES_TAG}_*T1w.nii*" 2>/dev/null | head -n 1 || true)
+
+        if [ -n "${NATIVE_T1W_CHECK}" ] && [ -f "${NATIVE_T1W_CHECK}" ]; then
+            if is_isovoxel_1mm "${NATIVE_T1W_CHECK}"; then
+                log_ok "T1w resolution check passed (<=1mm isovoxel) - surface reconstruction enabled for ${SUBSES_LABEL}"
+                EFFECTIVE_SURFACE_RECON=1
+            else
+                log_warn "T1w resolution does not meet the <=1mm isovoxel requirement - surface reconstruction disabled for ${SUBSES_LABEL} (SURFACE_RECON was requested)"
+                EFFECTIVE_SURFACE_RECON=0
+            fi
+        else
+            log_warn "Could not locate native T1w to check resolution for ${SUBSES_LABEL} - surface reconstruction disabled as a precaution"
+            EFFECTIVE_SURFACE_RECON=0
+        fi
+    fi
+
+    log "Generating .bidsfilter.json for ${SUBSES_LABEL}..."
+    BIDS_FILTER_FILE="${BIDS_DIR}/.bidsfilter_${USER}_${SUBSES_FLAT}.json"
+    if [ "${HAS_SESSION}" = "1" ]; then
+        cat << EOF > "${BIDS_FILTER_FILE}"
+{
+    "t1w": {
+    "datatype": "anat",
+    "session": "${SESSION_LABEL}",
+    "ceagent": null,
+    "suffix": "T1w"
+  },
+    "roi": {
+    "datatype": "anat",
+    "session": "${SESSION_LABEL}",
+    "suffix": "${LESION_TYPE}roi"
+  }
+}
+EOF
+    else
+        cat << EOF > "${BIDS_FILTER_FILE}"
 {
     "t1w": {
     "datatype": "anat",
@@ -253,77 +391,67 @@ cat << EOF > "${BIDS_FILTER_FILE}"
   }
 }
 EOF
+    fi
 
-FIND_FILTER=$(find "${BIDS_FILTER_FILE}" 2>/dev/null | head -n 1 || true)
-if [ -f "${FIND_FILTER}" ]; then
-    log_ok "Created .bidsfilter.json successfully at ${FIND_FILTER}"
-else
-    log_err "Failed to create .bidsfilter.json at ${BIDS_FILTER_FILE}"
-    exit 1
-fi
-
-for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
-
-    start_t=$(date +%s)
-
-    SUBJECT_LABEL="${SUBJECT_LABEL#sub-}"
-    SUB_LOG="${OUT_DIR}/logs/${SUBJECT_LABEL}_$(date '+%Y%m%d_%H%M%S').log"
-
-    VBG_OUT_DIR=""
-    PATCHED_BIDS=""
-
-    log "Subject: ${SUBJECT_LABEL}"
+    if [ -f "${BIDS_FILTER_FILE}" ]; then
+        log_ok "Created .bidsfilter.json at ${BIDS_FILTER_FILE}"
+    else
+        log_err "Failed to create .bidsfilter.json at ${BIDS_FILTER_FILE}"
+        FAILED+=("${SUBSES_LABEL}")
+        continue
+    fi
+    BIDS_FILTER_BASENAME="$(basename "${BIDS_FILTER_FILE}")"
 
     DO_FMRIPREP=1
-    if [ "${SKIP_EXISTING}" = "1" ] && [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ]; then
+    if [ "${SKIP_EXISTING}" = "1" ] && [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_TAG}.html" ]; then
         log_warn "Output exists - skipping (set SKIP_EXISTING=0 to rerun)"
-        SKIPPED+=("${SUBJECT_LABEL}")
+        SKIPPED+=("${SUBSES_LABEL}")
         DO_FMRIPREP=0
     fi
 
     if [ "${DO_FMRIPREP}" = "1" ]; then
 
         EFFECTIVE_BIDS_DIR="${BIDS_DIR}"
-        VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}"
+        VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBSES_FLAT}"
         GRAFTED_T1W=$(find "${VBG_OUT_DIR}" -maxdepth 3 -name "${VBG_OUTPUT_PATTERN}" 2>/dev/null | head -n 1 || true)   
 
         if [ "${VBG_ENABLED}" = "1" ]; then
 
             if [ -f "${GRAFTED_T1W}" ]; then
-                log "Grafted T1w already exists for ${SUBJECT_LABEL} at ${GRAFTED_T1W} - skipping VBG"
+                log "Grafted T1w already exists for ${SUBSES_LABEL} at ${GRAFTED_T1W} - skipping VBG"
 
-                PATCHED_BIDS="${OUT_DIR}/vbg/${SUBJECT_LABEL}_patched_bids"
-                if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}"; then
+                PATCHED_BIDS="${OUT_DIR}/vbg/${SUBSES_FLAT}_patched_bids"
+                if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}" "${SES_PATH}"; then
                     EFFECTIVE_BIDS_DIR="${PATCHED_BIDS}"
                     log "fMRIPrep will use patched BIDS: ${PATCHED_BIDS}"
-                    VBG_GRAFTED+=("${SUBJECT_LABEL}")
+                    VBG_GRAFTED+=("${SUBSES_LABEL}")
                 else
                     log_warn "build_patched_bids failed - falling back to standard pipeline"
-                    VBG_NO_MASK+=("${SUBJECT_LABEL} (patch-failed)")
+                    VBG_NO_MASK+=("${SUBSES_LABEL} (patch-failed)")
                 fi
             else
 
-                LESION_MASK=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
+                LESION_MASK=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
 
                 if [ ! -f "${LESION_MASK}" ]; then
                     if [ "${VBG_FALLBACK}" = "1" ]; then
-                        log_warn "VBG: no lesion mask for ${SUBJECT_LABEL} - running standard pipeline"
-                        VBG_NO_MASK+=("${SUBJECT_LABEL}")
+                        log_warn "VBG: no lesion mask for ${SUBSES_LABEL} - running standard pipeline"
+                        VBG_NO_MASK+=("${SUBSES_LABEL}")
                     else
-                        log_warn "VBG: no lesion mask for ${SUBJECT_LABEL} and VBG_FALLBACK=0 - skipping"
-                        SKIPPED+=("${SUBJECT_LABEL}")
+                        log_warn "VBG: no lesion mask for ${SUBSES_LABEL} and VBG_FALLBACK=0 - skipping"
+                        SKIPPED+=("${SUBSES_LABEL}")
                         continue
                     fi
                 else
                     log "VBG: lesion mask found - ${LESION_MASK}"
 
-                    VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}"
+                    VBG_OUT_DIR="${OUT_DIR}/vbg/${SUBSES_FLAT}"
                     mkdir -p "${VBG_OUT_DIR}"
                     
                     VBG_RUN_CMD=(
                         "${VBG_BIN}"
                             -S "${SUBJECT_LABEL}"
-                            -a "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/sub-${SUBJECT_LABEL}_T1w.nii.gz"
+                            -a "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/sub-${SUBJECT_LABEL}${SES_TAG}_T1w.nii.gz"
                             -l "${LESION_MASK}"
                             -z "T1"
                             -o "${VBG_OUT_DIR}"
@@ -331,7 +459,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
                             -n "${SLURM_CPUS_PER_TASK:-1}"
                     )
 
-                    if [[ ${SURFACE_RECON} -eq 1 ]]; then
+                    if [[ ${EFFECTIVE_SURFACE_RECON} -eq 1 ]]; then
                         VBG_RUN_CMD+=(-P "2")
                     fi
 
@@ -339,7 +467,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
                         log "[DRY RUN] Would run VBG:"
                         printf '  %s \\\n' "${VBG_RUN_CMD[@]}"
                     else
-                        log "Running VBG for ${SUBJECT_LABEL}..."
+                        log "Running VBG for ${SUBSES_LABEL}..."
                         rm -rf "${VBG_OUT_DIR}/proc_VBG/sub-${SUBJECT_LABEL}"
                         
                         set +e
@@ -348,14 +476,14 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
                         set -e
 
                         if [ "${VBG_EXIT}" -ne 0 ]; then
-                            log_err "VBG exited ${VBG_EXIT} for ${SUBJECT_LABEL}"
+                            log_err "VBG exited ${VBG_EXIT} for ${SUBSES_LABEL}"
                             if [ "${VBG_FALLBACK}" = "1" ]; then
                                 log_warn "VBG failed - falling back to standard (un-grafted) pipeline"
-                                VBG_NO_MASK+=("${SUBJECT_LABEL} (VBG-failed)")
+                                VBG_NO_MASK+=("${SUBSES_LABEL} (VBG-failed)")
                                 EFFECTIVE_BIDS_DIR="${BIDS_DIR}"
                             else
-                                log_err "VBG_FALLBACK=0 - marking ${SUBJECT_LABEL} as failed"
-                                FAILED+=("${SUBJECT_LABEL}")
+                                log_err "VBG_FALLBACK=0 - marking ${SUBSES_LABEL} as failed"
+                                FAILED+=("${SUBSES_LABEL}")
                                 continue
                             fi
                         else
@@ -365,17 +493,17 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
                             if [ -z "${GRAFTED_T1W}" ]; then
                                 log_warn "VBG succeeded but no file matching '${VBG_OUTPUT_PATTERN}' found in ${VBG_OUT_DIR}"
                                 log_warn "Check VBG_OUTPUT_PATTERN. Falling back to standard pipeline."
-                                VBG_NO_MASK+=("${SUBJECT_LABEL} (grafted-not-found)")
+                                VBG_NO_MASK+=("${SUBSES_LABEL} (grafted-not-found)")
                             else
                                 log_ok "VBG complete! grafted image: ${GRAFTED_T1W}"
-                                PATCHED_BIDS="${OUT_DIR}/vbg/${SUBJECT_LABEL}_patched_bids"
-                                if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}"; then
+                                PATCHED_BIDS="${OUT_DIR}/vbg/${SUBSES_FLAT}_patched_bids"
+                                if build_patched_bids "${BIDS_DIR}" "sub-${SUBJECT_LABEL}" "${GRAFTED_T1W}" "${PATCHED_BIDS}" "${SES_PATH}"; then
                                     EFFECTIVE_BIDS_DIR="${PATCHED_BIDS}"
                                     log "fMRIPrep will use newly patched BIDS: ${PATCHED_BIDS}"
-                                    VBG_GRAFTED+=("${SUBJECT_LABEL}")
+                                    VBG_GRAFTED+=("${SUBSES_LABEL}")
                                 else
                                     log_warn "build_patched_bids failed after VBG - falling back to standard pipeline"
-                                    VBG_NO_MASK+=("${SUBJECT_LABEL} (patch-failed)")
+                                    VBG_NO_MASK+=("${SUBSES_LABEL} (patch-failed)")
                                 fi
                             fi
                         fi
@@ -398,9 +526,9 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
 
         STANDALONE_FS_DIR="${VBG_FS_DIR}"
 
-        if [ "${SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ] && [ "${HAS_STANDALONE_FS}" = "0" ] && [ "${VBG_ENABLED}" = "0" ]; then
-            log "No VBG or standalone surfaces available. Running standalone FastSurfer for ${SUBJECT_LABEL}..."
-            NATIVE_T1W=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"sub-${SUBJECT_LABEL}_T1w.nii* 2>/dev/null | head -n 1 || true)
+        if [ "${EFFECTIVE_SURFACE_RECON}" = "1" ] && [ "${HAS_VBG_FS}" = "0" ] && [ "${HAS_STANDALONE_FS}" = "0" ] && [ "${VBG_ENABLED}" = "0" ]; then
+            log "No VBG or standalone surfaces available. Running standalone FastSurfer for ${SUBSES_LABEL}..."
+            NATIVE_T1W=$(ls "${EFFECTIVE_BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/"sub-${SUBJECT_LABEL}${SES_TAG}_T1w.nii* 2>/dev/null | head -n 1 || true)
             
             GEN_TMP="${TMPDIR:-/tmp}"
 
@@ -417,7 +545,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
                     --fs_license "/fs_license/$(basename "${FS_LICENSE}")"
                     --sid "sub-${SUBJECT_LABEL}"
                     --sd "/output"
-                    --t1 "/data/sub-${SUBJECT_LABEL}/anat/$(basename "${NATIVE_T1W}")"
+                    --t1 "/data/sub-${SUBJECT_LABEL}${SES_PATH}/anat/$(basename "${NATIVE_T1W}")"
                     --parallel --threads "${SLURM_CPUS_PER_TASK:-1}"
                 )
 
@@ -432,17 +560,17 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
                     set -e
 
                     if [ "${FS_EXIT}" -eq 0 ]; then
-                        log_ok "Standalone FastSurfer complete for ${SUBJECT_LABEL}"
+                        log_ok "Standalone FastSurfer complete for ${SUBSES_LABEL}"
                         HAS_STANDALONE_FS=1
                     else
-                        log_err "Standalone FastSurfer failed with exit code ${FS_EXIT} for ${SUBJECT_LABEL}"
+                        log_err "Standalone FastSurfer failed with exit code ${FS_EXIT} for ${SUBSES_LABEL}"
                     fi
                 fi
             else
-                log_err "No T1w image found to run standalone FastSurfer for ${SUBJECT_LABEL}"
+                log_err "No T1w image found to run standalone FastSurfer for ${SUBSES_LABEL}"
             fi
         else
-            log "Using existing FastSurfer surfaces for ${SUBJECT_LABEL}"
+            log "Using existing FastSurfer surfaces for ${SUBSES_LABEL}"
         fi  
 
         read -ra OUTPUT_SPACES_ARR <<< "${OUTPUT_SPACES}"
@@ -464,13 +592,14 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
             /bids /deriv participant
             --participant-label "${SUBJECT_LABEL}"
             --fs-license-file /license/"$(basename "${FS_LICENSE}")"
-            --bids-filter-file /bids/.bidsfilter_${USER}.json
+            --bids-filter-file /bids/"${BIDS_FILTER_BASENAME}"
             --output-spaces "${OUTPUT_SPACES_ARR[@]}"
             --nthreads "${SLURM_CPUS_PER_TASK:-1}"
             --omp-nthreads "${SLURM_CPUS_PER_TASK:-1}"
             --work-dir /work
             --no-msm
             --anat-only
+            --no-track-sessions
         )
 
         if [ "${HAS_VBG_FS}" = "1" ]; then
@@ -492,7 +621,7 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
         if [ "${DRY_RUN}" = "1" ]; then
             log "[DRY RUN] Would run fMRIPrep:"
             printf '  %s \\\n' "${FMRIPREP_CMD[@]}"
-            SUCCEEDED+=("${SUBJECT_LABEL} (dry-run)")
+            SUCCEEDED+=("${SUBSES_LABEL} (dry-run)")
             continue
         fi
 
@@ -503,24 +632,30 @@ for SUBJECT_LABEL in "${SUBJECTS[@]}"; do
         EXIT_CODE="${PIPESTATUS[0]}"
         set -e
 
+        if [ "${HAS_SESSION}" = "1" ] && [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ]; then
+            mv -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" "${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_TAG}.html"
+        fi
+
         if [ "${EXIT_CODE}" -eq 0 ]; then
-            log_ok "Finished: ${SUBJECT_LABEL}"
-            SUCCEEDED+=("${SUBJECT_LABEL}")
+            log_ok "Finished: ${SUBSES_LABEL}"
+            SUCCEEDED+=("${SUBSES_LABEL}")
         else
-            log_err "fmriprep exited ${EXIT_CODE} for ${SUBJECT_LABEL} - see ${SUB_LOG}"
-            FAILED+=("${SUBJECT_LABEL}")
+            log_err "fmriprep exited ${EXIT_CODE} for ${SUBSES_LABEL} - see ${SUB_LOG}"
+            FAILED+=("${SUBSES_LABEL}")
         fi
     fi
 
-    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ]; then
-        FEAT_DIR="${OUT_DIR}/sub-${SUBJECT_LABEL}/features"
+    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_TAG}.html" ]; then
+        FEAT_DIR="${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/features"
         mkdir -p "${FEAT_DIR}"
 
-        LESION_MASK=$(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
+        LESION_MASK=$(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/"*${LESION_TYPE}*roi.nii.gz 2>/dev/null | head -n 1 || true)
 
-        if [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
-            log "Lesion mask found. Mapping mask to ${OUTPUT_SPACES} and NaNing probabilistic maps..."
-            
+        mapfile -t ALL_LESION_MASKS < <(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/"*roi.nii.gz 2>/dev/null || true)
+
+        if [ ${#ALL_LESION_MASKS[@]} -gt 0 ]; then
+            log "Found ${#ALL_LESION_MASKS[@]} lesion mask(s) in anat/ - registering all to ${OUTPUT_SPACES} and NaNing probabilistic maps with the selected mask (${LESION_TYPE:-none})..."
+
             cat << 'EOF_PYTHON' > "${OUT_DIR}/work/nan_masking.py"
 import sys
 import nibabel as nib
@@ -538,7 +673,7 @@ new_img = nib.Nifti1Image(prob_data, prob_img.affine, prob_img.header)
 nib.save(new_img, sys.argv[3])
 EOF_PYTHON
 
-            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*probseg.nii.gz; do
+            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*probseg.nii.gz; do
                 [ -e "${PROB_MAP}" ] || continue
                 
                 PROB_MAP_NAME=$(basename "${PROB_MAP}")
@@ -550,35 +685,64 @@ EOF_PYTHON
                 fi
                 SPACE=${SPACE_TAG#space-}
                 
-                TRANSFORM=$(ls "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*from-T1w_to-${SPACE}_mode-image_xfm.h5 2>/dev/null | head -n 1 || true)
+                TRANSFORM=$(ls "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*from-T1w_to-${SPACE}_mode-image_xfm.h5 2>/dev/null | head -n 1 || true)
                 
                 if [ -z "${TRANSFORM}" ]; then
                     log_warn "No T1w-to-${SPACE} transform found. Skipping ${PROB_MAP_NAME}..."
                     continue
                 fi
-                
-                NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_TYPE}roi.nii.gz"
-                
-                log "Registering lesion mask and adding NaNs to ${PROB_MAP_NAME}..."
-                
-                if antsApplyTransforms -d 3 \
-                    -i "${LESION_MASK}" \
-                    -r "${PROB_MAP}" \
-                    -t "${TRANSFORM}" \
-                    -n NearestNeighbor \
-                    -o "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}"; then
-     
-                    if python3 "${OUT_DIR}/work/nan_masking.py" \
-                        "${PROB_MAP}" \
-                        "${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}" \
-                        "${FEAT_DIR}/${PROB_MAP_NAME}"; then
-                        log_ok "Saved NaN-masked map: features/${PROB_MAP_NAME}"
-                    else
-                        log_err "Failed Python NaN masking for ${PROB_MAP_NAME}"
+
+                declare -A NORM_MASK_PATHS=()
+
+                for LMASK in "${ALL_LESION_MASKS[@]}"; do
+                    LMASK_BASENAME=$(basename "${LMASK}")
+
+                    LESION_DESC=$(echo "${LMASK_BASENAME}" | sed -E 's/.*[_-]([A-Za-z0-9]+)roi\.nii(\.gz)?$/\1/')
+                    if [ "${LESION_DESC}" = "${LMASK_BASENAME}" ] || [ -z "${LESION_DESC}" ]; then
+                        LESION_DESC=""
                     fi
-                else
-                    log_err "Failed ANTs registration for ${PROB_MAP_NAME}"
+
+                    NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_DESC}roi.nii.gz"
+                    NORM_MASK_PATH="${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}"
+
+                    if [ ! -f "${NORM_MASK_PATH}" ]; then
+                        log "Registering lesion mask ${LMASK_BASENAME} to space ${SPACE}..."
+                        if ! antsApplyTransforms -d 3 \
+                            -i "${LMASK}" \
+                            -r "${PROB_MAP}" \
+                            -t "${TRANSFORM}" \
+                            -n NearestNeighbor \
+                            -o "${NORM_MASK_PATH}"; then
+                            log_err "Failed ANTs registration of ${LMASK_BASENAME} for space ${SPACE}"
+                            continue
+                        fi
+                        log_ok "Saved registered lesion mask: features/${NORM_MASK_NAME}"
+                    else
+                        log "Lesion mask ${LMASK_BASENAME} already registered for space ${SPACE}. Skipping ANTs."
+                    fi
+
+                    NORM_MASK_PATHS["${LMASK_BASENAME}"]="${NORM_MASK_PATH}"
+                done
+
+                if [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
+                    SELECTED_NORM_MASK="${NORM_MASK_PATHS[$(basename "${LESION_MASK}")]:-}"
+
+                    if [ -n "${SELECTED_NORM_MASK}" ] && [ -f "${SELECTED_NORM_MASK}" ]; then
+                        log "Adding NaNs to ${PROB_MAP_NAME}..."
+                        if python3 "${OUT_DIR}/work/nan_masking.py" \
+                            "${PROB_MAP}" \
+                            "${SELECTED_NORM_MASK}" \
+                            "${FEAT_DIR}/${PROB_MAP_NAME}"; then
+                            log_ok "Saved NaN-masked map: features/${PROB_MAP_NAME}"
+                        else
+                            log_err "Failed Python NaN masking for ${PROB_MAP_NAME}"
+                        fi
+                    else
+                        log_warn "Selected lesion mask was not registered to space ${SPACE} - skipping NaN masking for ${PROB_MAP_NAME}"
+                    fi
                 fi
+
+                unset NORM_MASK_PATHS
             done
             
             rm -f "${OUT_DIR}/work/nan_masking.py"
@@ -586,7 +750,7 @@ EOF_PYTHON
         else
             log "No lesion mask found. Copying registered tissue segmentation maps to features..."
             
-            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}"/anat/*probseg.nii.gz; do
+            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*probseg.nii.gz; do
                 if [ -e "${PROB_MAP}" ]; then
                     PROB_MAP_NAME=$(basename "${PROB_MAP}")
                     
@@ -601,13 +765,13 @@ EOF_PYTHON
         fi
     fi
 
-    FS_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
+    FS_DIR="${OUT_DIR}/vbg/${SUBSES_FLAT}/output_VBG/sub-${SUBJECT_LABEL}/sub-${SUBJECT_LABEL}fastsurfer"
 
-    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}.html" ] && [ -d "${FS_DIR}" ]; then
-            log "Mapping native surface metrics to fsaverage for sub-${SUBJECT_LABEL}..."
+    if [ -f "${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_TAG}.html" ] && [ -d "${FS_DIR}" ]; then
+            log "Mapping native surface metrics to fsaverage for ${SUBSES_LABEL}..."
             
             SUBJ_ID="sub-${SUBJECT_LABEL}"
-            FEAT_DIR="${OUT_DIR}/${SUBJ_ID}/features"
+            FEAT_DIR="${OUT_DIR}/${SUBJ_ID}${SES_PATH}/features"
             mkdir -p "${FEAT_DIR}"
 
             export SUBJECTS_DIR="${FS_DIR}"
@@ -624,7 +788,7 @@ EOF_PYTHON
                     
                     TMP_MGH="${FEAT_DIR}/tmp_${hemi}.${metric}.mgh"
                     OUT_TMP="${FEAT_DIR}/tmp_${hemi}_${metric}.gii"
-                    OUT_GII="${FEAT_DIR}/${SUBJ_ID}_hemi-${hemi_label[$hemi]}_space-fsaverage_${metric}.shape.gii"
+                    OUT_GII="${FEAT_DIR}/${SUBJ_ID}${SES_TAG}_hemi-${hemi_label[$hemi]}_space-fsaverage_${metric}.shape.gii"
 
                     if [[ "$metric" == "area" || "$metric" == "volume" ]]; then
                         if ! mris_preproc \
@@ -665,25 +829,93 @@ EOF_PYTHON
             done
             rm -f "${FEAT_DIR}"/*.log
             log_ok "Surface metrics mapped and converted to GIFTI"
+
+            if [ -n "${LESION_MASK:-}" ] && [ -f "${LESION_MASK}" ]; then
+
+                T1W_TO_FSNATIVE_XFM=$(ls "${OUT_DIR}/${SUBJ_ID}${SES_PATH}/anat/"*from-T1w_to-fsnative_mode-image_xfm.txt 2>/dev/null | head -n 1 || true)
+
+                if [ -z "${T1W_TO_FSNATIVE_XFM}" ]; then
+                    log_warn "No T1w-to-fsnative transform found in anatomical derivatives - skipping lesion surface projection for ${SUBSES_LABEL}"
+                else
+                    log "Projecting selected lesion mask (${LESION_TYPE:-lesion}) to native surface and registering to fsaverage..."
+
+                    LESION_WORK_DIR="${OUT_DIR}/work/lesion_surf_${SUBSES_FLAT}"
+                    mkdir -p "${LESION_WORK_DIR}"
+
+                    FSNATIVE_REF="${LESION_WORK_DIR}/${SUBJ_ID}_fsnative_ref.nii.gz"
+                    if ! mri_convert "${FS_DIR}/${SUBJ_ID}/mri/orig.mgz" "${FSNATIVE_REF}" >/dev/null 2>&1; then
+                        log_err "mri_convert failed to build fsnative reference for ${SUBSES_LABEL} - skipping lesion surface projection"
+                    else
+                        LESION_FSNATIVE="${LESION_WORK_DIR}/${SUBJ_ID}_lesion_fsnative.nii.gz"
+
+                        if ! antsApplyTransforms -d 3 \
+                            -i "${LESION_MASK}" \
+                            -r "${FSNATIVE_REF}" \
+                            -t "${T1W_TO_FSNATIVE_XFM}" \
+                            -n NearestNeighbor \
+                            -o "${LESION_FSNATIVE}"; then
+                            log_err "Failed to bring lesion mask to fsnative space for ${SUBSES_LABEL}"
+                        else
+                            for hemi in lh rh; do
+                                LESION_SURF_NATIVE="${LESION_WORK_DIR}/${hemi}.lesion.mgh"
+                                LESION_SURF_FSAVG="${LESION_WORK_DIR}/${hemi}.lesion.fsaverage.mgh"
+                                LESION_GII_TMP="${LESION_WORK_DIR}/${hemi}_lesion.gii"
+                                LESION_GII_OUT="${FEAT_DIR}/${SUBJ_ID}${SES_TAG}_hemi-${hemi_label[$hemi]}_space-fsaverage_desc-lesion_${LESION_TYPE}roi.shape.gii"
+
+                                if ! mri_vol2surf \
+                                    --src "${LESION_FSNATIVE}" \
+                                    --regheader "${SUBJ_ID}" \
+                                    --hemi "${hemi}" \
+                                    --projfrac-max 0 1 0.1 \
+                                    --interp nearest \
+                                    --o "${LESION_SURF_NATIVE}"; then
+                                    log_err "mri_vol2surf failed for ${hemi} lesion mask (${SUBSES_LABEL})"
+                                    continue
+                                fi
+
+                                if ! mri_surf2surf \
+                                    --srcsubject "${SUBJ_ID}" \
+                                    --trgsubject fsaverage \
+                                    --hemi "${hemi}" \
+                                    --sval "${LESION_SURF_NATIVE}" \
+                                    --tval "${LESION_SURF_FSAVG}" \
+                                    --mapmethod nnf; then
+                                    log_err "mri_surf2surf failed for ${hemi} lesion mask (${SUBSES_LABEL})"
+                                    continue
+                                fi
+
+                                if mris_convert -c "${LESION_SURF_FSAVG}" "${FS_DIR}/fsaverage/surf/${hemi}.white" "${LESION_GII_TMP}"; then
+                                    mv "${LESION_GII_TMP}" "${LESION_GII_OUT}"
+                                    log_ok "Saved lesion surface projection: features/$(basename "${LESION_GII_OUT}")"
+                                else
+                                    log_err "mris_convert failed for ${hemi} lesion mask (${SUBSES_LABEL})"
+                                fi
+                            done
+                        fi
+                    fi
+
+                    rm -rf "${LESION_WORK_DIR}"
+                fi
+            fi
     fi
 
     if [ "${CLEAN_WORK}" = "1" ]; then
-        log "Cleaning work directory for ${SUBJECT_LABEL}..."
+        log "Cleaning work directory for ${SUBSES_LABEL}..."
         rm -rf "${OUT_DIR}/work/fmriprep_"*"_wf/sub_${SUBJECT_LABEL}_wf"
 	
-        VBG_PROC_DIR="${OUT_DIR}/vbg/${SUBJECT_LABEL}/proc_VBG"
+        VBG_PROC_DIR="${OUT_DIR}/vbg/${SUBSES_FLAT}/proc_VBG"
         if [ -d "${VBG_PROC_DIR}" ]; then
             mkdir -p "${OUT_DIR}/logs/vbg"
             find "${VBG_PROC_DIR}" -maxdepth 2 -name "KUL_VBG_prep_log_*.txt" -print0 | while IFS= read -r -d '' log_file; do
-                cp -p "${log_file}" "${OUT_DIR}/logs/vbg/sub-${SUBJECT_LABEL}_$(basename "${log_file}")"
+                cp -p "${log_file}" "${OUT_DIR}/logs/vbg/${SUBSES_FLAT}_$(basename "${log_file}")"
             done
         fi
 
-        rm -rf "${OUT_DIR}/vbg/${SUBJECT_LABEL}/proc_VBG"
+        rm -rf "${OUT_DIR}/vbg/${SUBSES_FLAT}/proc_VBG"
     fi
 
     if [ -d "${PATCHED_BIDS}" ]; then
-        log "Cleaning temporary patched BIDS directory for ${SUBJECT_LABEL}..."
+        log "Cleaning temporary patched BIDS directory for ${SUBSES_LABEL}..."
         rm -rf "${PATCHED_BIDS}"
     fi
 
@@ -692,7 +924,7 @@ EOF_PYTHON
     run_time_h=($(echo "scale=4; (${run_time_m}/60)" | bc ))
     echo
     echo -e "${BOLD}-----------------------------------------------------------${NC}"
-    echo -e "${BOLD} Subject ${SUBJECT_LABEL} completed in ${run_time_h} hours ${NC}"
+    echo -e "${BOLD} ${SUBSES_LABEL} completed in ${run_time_h} hours ${NC}"
     echo -e "${BOLD}-----------------------------------------------------------${NC}"
     echo
 done
