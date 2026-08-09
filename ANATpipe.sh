@@ -280,10 +280,8 @@ build_patched_bids() {
 }
 
 # ------------------------------------------------------------------------------
-# Helper: is_isovoxel_1mm
-#   Checks whether a T1w image has isotropic ("isovoxel") resolution of
-#   1.5mm or finer (i.e. every voxel dimension <= 1.5mm, and the dimensions
-#   are equal to within a small tolerance)
+# Helper: res_ok
+#   Checks whether a T1w image has resolution of 1.5mm or finer (i.e. every voxel dimension <= 1.5mm)
 #
 #   Arguments:
 #     $1  T1W_PATH   - path to a NIfTI T1w image
@@ -291,7 +289,7 @@ build_patched_bids() {
 #   Returns 0 (true) if the resolution qualifies, 1 (false) otherwise.
 # ------------------------------------------------------------------------------
 
-is_isovoxel_1mm() {
+res_ok() {
     local T1W_PATH="$1"
     python3 - "${T1W_PATH}" << 'EOF_PYTHON'
 import sys
@@ -300,13 +298,11 @@ import nibabel as nib
 img = nib.load(sys.argv[1])
 zooms = img.header.get_zooms()[:3]
 
-MAX_RES = 1.5 + 1e-3   
-ISO_TOL = 0.5          
+MAX_RES = 1.5 + 1e-3          
 
 within_res = all(z <= MAX_RES for z in zooms)
-is_iso = (max(zooms) - min(zooms)) <= ISO_TOL
 
-sys.exit(0 if (within_res and is_iso) else 1)
+sys.exit(0 if (within_res) else 1)
 EOF_PYTHON
 }
 echo
@@ -346,11 +342,11 @@ for PAIR in "${SUBJECT_SESSIONS[@]}"; do
         NATIVE_T1W_CHECK=$(find "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat" -maxdepth 1 -name "sub-${SUBJECT_LABEL}${SES_TAG}_*T1w.nii*" 2>/dev/null | head -n 1 || true)
 
         if [ -n "${NATIVE_T1W_CHECK}" ] && [ -f "${NATIVE_T1W_CHECK}" ]; then
-            if is_isovoxel_1mm "${NATIVE_T1W_CHECK}"; then
-                log_ok "T1w resolution check passed (<=1mm isovoxel) - surface reconstruction enabled for ${SUBSES_LABEL}"
+            if res_ok "${NATIVE_T1W_CHECK}"; then
+                log_ok "T1w resolution check passed (<=1.5mm) - surface reconstruction enabled for ${SUBSES_LABEL}"
                 EFFECTIVE_SURFACE_RECON=1
             else
-                log_warn "T1w resolution does not meet the <=1mm isovoxel requirement - surface reconstruction disabled for ${SUBSES_LABEL} (SURFACE_RECON was requested)"
+                log_warn "T1w resolution does not meet the <=1.5mm requirement - surface reconstruction disabled for ${SUBSES_LABEL} (SURFACE_RECON was requested)"
                 EFFECTIVE_SURFACE_RECON=0
             fi
         else
@@ -703,7 +699,7 @@ EOF_PYTHON
                     fi
 
                     NORM_MASK_NAME="sub-${SUBJECT_LABEL}_space-${SPACE}_res-2_desc-lesion_${LESION_DESC}roi.nii.gz"
-                    NORM_MASK_PATH="${OUT_DIR}/sub-${SUBJECT_LABEL}/features/${NORM_MASK_NAME}"
+                    NORM_MASK_PATH="${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/features/${NORM_MASK_NAME}"
 
                     if [ ! -f "${NORM_MASK_PATH}" ]; then
                         log "Registering lesion mask ${LMASK_BASENAME} to space ${SPACE}..."
