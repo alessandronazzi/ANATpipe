@@ -30,7 +30,7 @@ SIF_FMRI="${WORK}/fmriprep-25.2.5.sif"
 # List of space separated session identifiers to analyze (e.g. T0 T1).
 # Leave empty to process all available longitudinal sessions
 
-SESSION_FILTER=""
+SESSIONS_FILTER=""
 
 # -- Lesion -------------------------------------------------------
 # Type of lesion mask to be used by cost-function masking and/or by VBG.
