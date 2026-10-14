@@ -200,7 +200,7 @@ echo -e "  Sessions filter : ${SESSIONS_FILTER:-(all discovered sessions)}"
 echo -e "  Sub/ses runs    : ${#SUBJECT_SESSIONS[@]}"
 echo -e "  Output spaces   : ${OUTPUT_SPACES}"
 if [ "${SURFACE_RECON}" = "1" ]; then
-echo -e "  Surface recon   : ${SURFACE_RECON} (per subject/session, gated on native T1w <=1mm isovoxel resolution)"
+echo -e "  Surface recon   : ${SURFACE_RECON} (per subject/session, gated on native T1w <=1.5mm resolution)"
 else
 echo -e "  Surface recon   : ${SURFACE_RECON}"
 fi
@@ -307,6 +307,8 @@ EOF_PYTHON
 }
 echo
 
+LESION_TYPE_REQUESTED="${LESION_TYPE}"
+
 for PAIR in "${SUBJECT_SESSIONS[@]}"; do
 
     start_t=$(date +%s)
@@ -339,9 +341,11 @@ for PAIR in "${SUBJECT_SESSIONS[@]}"; do
 
     EFFECTIVE_SURFACE_RECON="${SURFACE_RECON}"
     if [ "${SURFACE_RECON}" = "1" ]; then
-        NATIVE_T1W_CHECK=$(find "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat" -maxdepth 1 -name "sub-${SUBJECT_LABEL}${SES_TAG}_*T1w.nii*" 2>/dev/null | head -n 1 || true)
+        NATIVE_T1W_CHECK=$(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/"sub-${SUBJECT_LABEL}${SES_TAG}_T1w.nii* 2>/dev/null | head -n 1 || true)
 
         if [ -n "${NATIVE_T1W_CHECK}" ] && [ -f "${NATIVE_T1W_CHECK}" ]; then
+            T1W_ZOOMS=$(python3 -c "import sys,nibabel as nib; print('x'.join(f'{z:.3f}' for z in nib.load(sys.argv[1]).header.get_zooms()[:3]))" "${NATIVE_T1W_CHECK}" 2>/dev/null || echo "?")
+            log "Resolution check on $(basename "${NATIVE_T1W_CHECK}"): ${T1W_ZOOMS} mm"
             if res_ok "${NATIVE_T1W_CHECK}"; then
                 log_ok "T1w resolution check passed (<=1.5mm) - surface reconstruction enabled for ${SUBSES_LABEL}"
                 EFFECTIVE_SURFACE_RECON=1
@@ -352,6 +356,17 @@ for PAIR in "${SUBJECT_SESSIONS[@]}"; do
         else
             log_warn "Could not locate native T1w to check resolution for ${SUBSES_LABEL} - surface reconstruction disabled as a precaution"
             EFFECTIVE_SURFACE_RECON=0
+        fi
+    fi
+
+    LESION_TYPE="${LESION_TYPE_REQUESTED}"
+    if [ "${LESION_TYPE_REQUESTED}" = "edemacore" ]; then
+        LESION_ANAT_DIR="${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat"
+        if ! compgen -G "${LESION_ANAT_DIR}/*edemacore*roi.nii.gz" > /dev/null; then
+            if compgen -G "${LESION_ANAT_DIR}/*core*roi.nii.gz" > /dev/null; then
+                log_warn "edemacoreroi lesion mask not found for ${SUBSES_LABEL} - falling back to coreroi"
+                LESION_TYPE="core"
+            fi
         fi
     fi
 
