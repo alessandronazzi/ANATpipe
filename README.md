@@ -5,7 +5,7 @@
 # **ANATpipe - Documentation & Tutorial**
 
 **fMRIPrep anatomical pipeline with Virtual Brain Grafting (VBG), resolution-gated FastSurfer surface reconstruction, longitudinal session support, and lesion mask registration/surface projection**
-Version 0.3 · August 2026
+Version 0.4 · October 2026
 
 ---
 
