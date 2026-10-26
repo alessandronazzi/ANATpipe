@@ -305,6 +305,36 @@ within_res = all(z <= MAX_RES for z in zooms)
 sys.exit(0 if (within_res) else 1)
 EOF_PYTHON
 }
+
+# ------------------------------------------------------------------------------
+# Helper: nan_mask
+#   Writes a copy of a probseg map with NaN wherever the (registered) lesion
+#   mask == 1. No temp script on disk, so it is safe with parallel jobs.
+#
+#   Arguments: $1 prob map   $2 registered lesion mask   $3 output path
+# ------------------------------------------------------------------------------
+nan_mask() {
+    python3 - "$1" "$2" "$3" << 'EOF_PYTHON'
+import sys
+import nibabel as nib
+import numpy as np
+
+prob_img = nib.load(sys.argv[1])
+mask_img = nib.load(sys.argv[2])
+
+prob_data = prob_img.get_fdata(dtype=np.float32)
+mask_data = np.asanyarray(mask_img.dataobj)
+
+if prob_data.shape != mask_data.shape:
+    sys.exit("shape mismatch: prob %s vs mask %s" % (prob_data.shape, mask_data.shape))
+
+prob_data[mask_data == 1] = np.nan
+
+out = nib.Nifti1Image(prob_data, prob_img.affine, prob_img.header)
+out.set_data_dtype(np.float32)
+nib.save(out, sys.argv[3])
+EOF_PYTHON
+}
 echo
 
 LESION_TYPE_REQUESTED="${LESION_TYPE}"
@@ -664,27 +694,14 @@ EOF
 
         mapfile -t ALL_LESION_MASKS < <(ls "${BIDS_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/"*roi.nii.gz 2>/dev/null || true)
 
+        if ! compgen -G "${OUT_DIR}/sub-${SUBJECT_LABEL}${SES_PATH}/anat/*space-*probseg.nii.gz" > /dev/null; then
+            log_err "${SUBSES_LABEL}: no normalized (space-*) probseg maps in anat/ - tissue maps NOT written to features/ (fMRIPrep output incomplete?)"
+        fi
+
         if [ ${#ALL_LESION_MASKS[@]} -gt 0 ]; then
             log "Found ${#ALL_LESION_MASKS[@]} lesion mask(s) in anat/ - registering all to ${OUTPUT_SPACES} and NaNing probabilistic maps with the selected mask (${LESION_TYPE:-none})..."
 
-            cat << 'EOF_PYTHON' > "${OUT_DIR}/work/nan_masking.py"
-import sys
-import nibabel as nib
-import numpy as np
-
-prob_img = nib.load(sys.argv[1])
-mask_img = nib.load(sys.argv[2])
-
-prob_data = prob_img.get_fdata()
-mask_data = mask_img.get_fdata()
-
-prob_data[mask_data == 1] = np.nan
-
-new_img = nib.Nifti1Image(prob_data, prob_img.affine, prob_img.header)
-nib.save(new_img, sys.argv[3])
-EOF_PYTHON
-
-            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*probseg.nii.gz; do
+            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*space-*probseg.nii.gz; do
                 [ -e "${PROB_MAP}" ] || continue
                 
                 PROB_MAP_NAME=$(basename "${PROB_MAP}")
@@ -740,13 +757,13 @@ EOF_PYTHON
 
                     if [ -n "${SELECTED_NORM_MASK}" ] && [ -f "${SELECTED_NORM_MASK}" ]; then
                         log "Adding NaNs to ${PROB_MAP_NAME}..."
-                        if python3 "${OUT_DIR}/work/nan_masking.py" \
-                            "${PROB_MAP}" \
-                            "${SELECTED_NORM_MASK}" \
-                            "${FEAT_DIR}/${PROB_MAP_NAME}"; then
+                        NAN_TMP="${FEAT_DIR}/.tmp_${PROB_MAP_NAME}"
+                        if nan_mask "${PROB_MAP}" "${SELECTED_NORM_MASK}" "${NAN_TMP}" \
+                           && mv -f "${NAN_TMP}" "${FEAT_DIR}/${PROB_MAP_NAME}"; then
                             log_ok "Saved NaN-masked map: features/${PROB_MAP_NAME}"
                         else
-                            log_err "Failed Python NaN masking for ${PROB_MAP_NAME}"
+                            rm -f "${NAN_TMP}"
+                            log_err "Failed NaN masking for ${PROB_MAP_NAME} (mask: ${SELECTED_NORM_MASK})"
                         fi
                     else
                         log_warn "Selected lesion mask was not registered to space ${SPACE} - skipping NaN masking for ${PROB_MAP_NAME}"
@@ -756,12 +773,10 @@ EOF_PYTHON
                 unset NORM_MASK_PATHS
             done
             
-            rm -f "${OUT_DIR}/work/nan_masking.py"
-
         else
             log "No lesion mask found. Copying registered tissue segmentation maps to features..."
             
-            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*probseg.nii.gz; do
+            for PROB_MAP in "${OUT_DIR}"/sub-"${SUBJECT_LABEL}${SES_PATH}"/anat/*space-*probseg.nii.gz; do
                 if [ -e "${PROB_MAP}" ]; then
                     PROB_MAP_NAME=$(basename "${PROB_MAP}")
                     
