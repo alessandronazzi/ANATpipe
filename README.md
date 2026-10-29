@@ -5,7 +5,7 @@
 # **ANATpipe - Documentation & Tutorial**
 
 **fMRIPrep anatomical pipeline with Virtual Brain Grafting (VBG), resolution-gated FastSurfer surface reconstruction, longitudinal session support, and lesion mask registration/surface projection**
-Version 0.4 · October 2026
+Version 0.4.1 · October 2026
 
 ---
 
@@ -83,7 +83,7 @@ located, surface reconstruction is disabled for that subject/session only
           ▼  (if VBG_ENABLED=1 and lesion mask found)*
 
 KUL_VBG.sh
-    └── output_VBG/sub-XX[_ses-YY]/
+    └── <out>/vbg/XX[_ses-YY]/output_VBG/sub-XX/
             └── *T1_nat_filled.nii.gz      ← grafted T1w
 
           ▼
@@ -213,11 +213,11 @@ All settings live in `ANATpipe_cfg.txt`. Every setting can be overridden at call
 SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 ```
 
-### **Free/FastSurfer**
+### **FreeSurfer license & FastSurfer**
 
 | Key | Default | Description |
 |---|---|---|
-| `FS_LICENSE` | `$FREESURFER_HOME/license.txt` | Path to the FreeSurfer license file |
+| `FS_LICENSE` | `$FREESURFER_HOME/license.txt` | Path to the FreeSurfer license file. **Always required** (fMRIPrep needs it, even with `SURFACE_RECON=0`): the script exits at start-up if the file is not found |
 | `SURFACE_RECON` | `0` | Set to `1` to *request* FastSurfer surface reconstruction. Per subject/session, this is only effective if every voxel dimension of the native T1w is ≤1.5mm (see §11). If VBG runs and produces a grafted image for that subject/session, the resolution check being passed also passes `-P 2` to `KUL_VBG.sh` so it reconstructs on the grafted T1w. Otherwise, `ANATpipe.sh` runs FastSurfer standalone on the original T1w via `SIF_FASTSURFER` - **but only when `VBG_ENABLED=0` for the whole run** (see §13). |
 | `SIF_FASTSURFER` | *(empty)* | Path to the FastSurfer Singularity image. Required when `SURFACE_RECON=1`. |
 
@@ -226,6 +226,8 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 | Key | Default | Description |
 |---|---|---|
 | `SIF_FMRI` | *(empty, required)* | Path to the fMRIPrep Singularity image. Update this when upgrading fMRIPrep versions |
+
+> fMRIPrep is always called with `--anat-only --no-msm --no-track-sessions`; these flags are fixed in the script and not configurable. `--nthreads`/`--omp-nthreads` come from `$SLURM_CPUS_PER_TASK` (default 1).
 
 ### **Session**
 
@@ -237,7 +239,7 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 
 | Key | Default | Description |
 |---|---|---|
-| `LESION_TYPE` | *(empty)* | Lesion mask type suffix used for VBG, cost-function masking, NaN-masking, and surface projection. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients or healthy controls; `edemacore` is recommended for both VBG and cost-function masking. Any *other* lesion masks present in the subject's anat folder are still registered to output space (§10), they're just not used for masking/inpainting. |
+| `LESION_TYPE` | *(empty)* | Lesion mask type suffix used for VBG, cost-function masking, NaN-masking, and surface projection. Available for glioma: `core`, `edema`, `edemacore`, `necrosis`. Leave empty for stroke patients or healthy controls; `edemacore` is recommended for both VBG and cost-function masking. If `LESION_TYPE=edemacore` but a subject/session has no `*edemacore*roi` mask while a `*core*roi` mask exists, the script falls back to `core` for that subject/session only and logs a warning. Any *other* lesion masks present in the subject's anat folder are still registered to output space (§10), they're just not used for masking/inpainting. |
 
 ### **TemplateFlow**
 
@@ -265,7 +267,7 @@ SURFACE_RECON=1 ./ANATpipe.sh /bids /out    # inline override wins
 |---|---|---|
 | `VBG_BIN` | *(empty)* | Path to the `KUL_VBG.sh` binary. If left empty, the script auto-discovers it from `PATH` |
 | `VBG_ENABLED` | `0` | Set to `1` to enable VBG. Only applies to subjects/sessions that have a matching lesion mask; those without one are handled according to `VBG_FALLBACK`. Also gates whether standalone FastSurfer can run at all for the whole batch - by design, see §13 |
-| `VBG_FALLBACK` | `0` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied (no mask, VBG failure, or patch-build failure); `0` = skip the subject/session entirely in those cases |
+| `VBG_FALLBACK` | `1` | `1` = run standard (un-grafted) fMRIPrep when VBG cannot be applied (no mask, VBG failure, or patch-build failure); `0` = skip the subject/session entirely in those cases |
 
 > **Note:** `VBG_ENABLED` defaults to `0` - VBG is opt-in, not opt-out. For healthy controls or cohorts with no lesions, leave it unset.
 
@@ -352,6 +354,35 @@ The script reads `$SLURM_CPUS_PER_TASK` automatically and passes it to fMRIPrep 
     /data/derivatives \
     sub-01 sub-02
 ```
+
+> The directory used in `--output` (here `logs/`) must exist **before** you submit the job. If it doesn't, SLURM silently discards the job output.
+
+### **Logs**
+
+ANATpipe produces three kinds of logs:
+
+| Stream | Where | What it contains |
+|---|---|---|
+| **Script messages** | Terminal (stdout/stderr) only - **not saved by the script** | Progress, warnings, errors and the final summary. `log`, `log_ok` and `log_warn` print to stdout; `log_err` and `die` print to stderr |
+| **Per-subject tool log** | `<out_dir>/logs/<label>[_ses-<session>]_YYYYMMDD_HHMMSS.log` | Merged stdout+stderr of VBG, standalone FastSurfer and fMRIPrep for that subject/session (appended with `tee -a`). The timestamp means reruns never overwrite earlier logs |
+| **VBG's own logs** | `<out_dir>/logs/vbg/<label>[_ses-<session>]_KUL_VBG_prep_log_*.txt` | Copied from `proc_VBG` before it is deleted, **only if `CLEAN_WORK=1`**. Otherwise they stay in `<out_dir>/vbg/<label>[_ses-<session>]/proc_VBG/` |
+
+**Capturing the script messages.** Because they are not written to a file, save them yourself:
+
+- **SLURM job:** the SLURM output file (`--output`, plus `--error` if you set it separately) contains them.
+- **Terminal run:** redirect both streams, otherwise errors (stderr) are missing from the file:
+
+```bash
+./ANATpipe.sh /data/bids /data/derivatives > output_log.txt 2>&1
+# or, to watch it live as well:
+./ANATpipe.sh /data/bids /data/derivatives 2>&1 | tee output_log.txt
+```
+
+Colours are only used when stdout is a terminal, so redirected output is plain text (apart from a few escape codes in the ASCII banner at the top).
+
+**What is not in the per-subject log.** The post-processing stage (lesion registration, NaN-masking, surface metric mapping and lesion surface projection) is not tee'd into it; its messages and errors appear only in the terminal/SLURM output. Temporary `*.log` files left in `features/` by FreeSurfer tools are deleted.
+
+**When asking for help with a failed run**, you will usually need the terminal/SLURM output plus, if a tool failed, the per-subject log.
 
 ---
 
@@ -497,11 +528,13 @@ singularity run \
 │                                                only if surfaces exist AND a T1w→fsnative transform
 │                                                is available AND a LESION_TYPE mask exists
 ├── logs/
-│   └── <label>[_ses-<session>]_YYYYMMDD_HHMMSS.log
+│   ├── <label>[_ses-<session>]_YYYYMMDD_HHMMSS.log   ← VBG / FastSurfer / fMRIPrep output
+│   └── vbg/                                          ← KUL_VBG_prep_log_*.txt (only if CLEAN_WORK=1)
 ├── vbg/
-│   ├── <label>[_ses-<session>]/             ← VBG proc and output (only if VBG ran)
-│   │   ├── proc_VBG/
-│   │   └── output_VBG/
+│   ├── <label>[_ses-<session>]/             ← VBG proc and output; also holds standalone
+│   │   │                                        FastSurfer surfaces (SURFACE_RECON=1, VBG_ENABLED=0)
+│   │   ├── proc_VBG/                        ← only if VBG ran
+│   │   └── output_VBG/sub-<label>/sub-<label>fastsurfer/   ← FastSurfer surfaces (VBG or standalone)
 │   └── <label>[_ses-<session>]_patched_bids/  ← temporary (deleted after each subject/session)
 └── work/                                    ← fMRIPrep working directory
 ```
@@ -522,6 +555,8 @@ Once a subject/session has produced its `.html` report (this run or a previous o
 
 Maps where no matching transform is found are skipped with a warning.
 
+**Selected mask fallback:** with `LESION_TYPE=edemacore`, a subject/session that has no `*edemacore*roi` mask but does have a `*core*roi` mask uses `core` instead (a warning is logged). This is decided per subject/session and applies to VBG, cost-function masking, NaN-masking and surface projection alike.
+
 **NaN-masking (uses only the selected mask):** of all the registered masks produced above, only the one matching the configured `LESION_TYPE` is used to NaN-mask the tissue probability maps:
 
 4. Runs a small Python script that sets all voxels inside that lesion to `NaN` in each registered probability map.
@@ -541,7 +576,7 @@ Before any surface reconstruction happens, the script checks the subject/session
 
 ### **Native metric mapping to fsaverage**
 
-If FastSurfer/VBG surfaces exist for a subject (`output_VBG/sub-<label>[_ses-<session>]/sub-<label>fastsurfer/sub-<label>/surf/`) and the subject has an `.html` report, the script maps native surface metrics to fsaverage:
+If FastSurfer/VBG surfaces exist for a subject (`<out_dir>/vbg/<label>[_ses-<session>]/output_VBG/sub-<label>/sub-<label>fastsurfer/sub-<label>/surf/`) and the subject has an `.html` report, the script maps native surface metrics to fsaverage:
 
 1. For `thickness`, `sulc`, and `curv`: `mri_surf2surf` resamples the native metric directly to fsaverage.
 2. For `area` and `volume`: `mris_preproc` is used instead (these metrics require areal, not point-wise, resampling).
@@ -595,4 +630,4 @@ Two possibilities: either the native T1w failed the resolution check (see §11),
 
 ## **13. Design notes**
 
-**Standalone FastSurfer is gated on the batch-level `VBG_ENABLED` flag, not per-subject fallback state.** The standalone-FastSurfer branch only runs when `VBG_ENABLED=0` for the entire run - it does not fire for individual subjects/sessions that fell back to standard fMRIPrep (even with `VBG_FALLBACK=1` and `SURFACE_RECON=1`). This is intentional: standalone FastSurfer is intended for non-lesioned brains (e.g. Parkinson's and healthy controls), surface reconstruction in lesioned brain should be performed only after lesion inpainting. 
+**Standalone FastSurfer is gated on the batch-level `VBG_ENABLED` flag, not per-subject fallback state.** The standalone-FastSurfer branch only runs when `VBG_ENABLED=0` for the entire run - it does not fire for individual subjects/sessions that fell back to standard fMRIPrep (even with `VBG_FALLBACK=1` and `SURFACE_RECON=1`). This is intentional: standalone FastSurfer is intended for non-lesioned brains (e.g. Parkinson's and healthy controls), surface reconstruction in lesioned brain should be performed only after lesion inpainting.
