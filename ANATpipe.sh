@@ -839,14 +839,13 @@ EOF
                     fi
 
                     if [ -f "${TMP_MGH}" ]; then
-                        if ! mris_convert -c "${TMP_MGH}" "${FS_DIR}/fsaverage/surf/${hemi}.white" "${OUT_TMP}"; then
-                            log_err "mris_convert failed for ${hemi}.${metric}"
+                        GEN_TMP="${FEAT_DIR}/${hemi}.tmp_${hemi}_${metric}.gii"  
+                        mris_convert -c "${TMP_MGH}" "${FS_DIR}/fsaverage/surf/${hemi}.white" "${OUT_TMP}" || true
+                        if   [ -f "${GEN_TMP}" ]; then mv "${GEN_TMP}" "${OUT_GII}"
+                        elif [ -f "${OUT_TMP}" ]; then mv "${OUT_TMP}" "${OUT_GII}"
+                        else log_err "mris_convert produced no GIFTI for ${hemi}.${metric}"
                         fi
-                        
-                        mv "${OUT_TMP}" "${OUT_GII}"
-                        
-                        rm -f "${TMP_MGH}"
-                        rm -f "${OUT_TMP}"
+                        rm -f "${TMP_MGH}" "${OUT_TMP}" "${GEN_TMP}"
                     else
                         log_err "Mapping failed for ${hemi}.${metric}"
                     fi
@@ -910,11 +909,16 @@ EOF
                                     continue
                                 fi
 
-                                if mris_convert -c "${LESION_SURF_FSAVG}" "${FS_DIR}/fsaverage/surf/${hemi}.white" "${LESION_GII_TMP}"; then
+                                GEN_LESION_TMP="${LESION_WORK_DIR}/${hemi}.${hemi}_lesion.gii"
+                                mris_convert -c "${LESION_SURF_FSAVG}" "${FS_DIR}/fsaverage/surf/${hemi}.white" "${LESION_GII_TMP}" || true
+                                if   [ -f "${GEN_LESION_TMP}" ]; then
+                                    mv "${GEN_LESION_TMP}" "${LESION_GII_OUT}"
+                                    log_ok "Saved lesion surface projection: features/$(basename "${LESION_GII_OUT}")"
+                                elif [ -f "${LESION_GII_TMP}" ]; then
                                     mv "${LESION_GII_TMP}" "${LESION_GII_OUT}"
                                     log_ok "Saved lesion surface projection: features/$(basename "${LESION_GII_OUT}")"
                                 else
-                                    log_err "mris_convert failed for ${hemi} lesion mask (${SUBSES_LABEL})"
+                                    log_err "mris_convert produced no GIFTI for ${hemi} lesion mask (${SUBSES_LABEL})"
                                 fi
                             done
                         fi
