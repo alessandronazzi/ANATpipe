@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "ANATpipe"
+abstract: "fMRIPrep anatomical pipeline with Virtual Brain Grafting (VBG), resolution-gated FastSurfer surface reconstruction, longitudinal session support, and lesion mask registration and surface projection."
+type: software
+version: "0.4.1"
+date-released: "2026-12-09"
+authors:
+  - family-names: "Nazzi"
+    given-names: "Alessandro"
+    orcid: "https://orcid.org/0009-0008-1286-9092"
+    affiliation: "Padova Neuroscience Center"
+license: Apache-2.0
+repository-code: "https://github.com/alessandronazzi/ANATpipe"
+keywords:
+  - neuroimaging
+  - fMRIPrep
+  - FastSurfer
+  - lesion
+  - virtual brain grafting
+  - BIDS

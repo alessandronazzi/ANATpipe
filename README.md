@@ -9,6 +9,22 @@ Version 0.4.1 · October 2026
 
 ---
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.ZENODO_ID.svg)](https://doi.org/10.5281/zenodo.ZENODO_ID)
+[![License](https://img.shields.io/github/license/alessandronazzi/ANATpipe)](https://github.com/alessandronazzi/ANATpipe/blob/main/LICENSE)
+[![Release](https://img.shields.io/github/v/release/alessandronazzi/ANATpipe?include_prereleases)](https://github.com/alessandronazzi/ANATpipe/releases)
+[![ORCID](https://img.shields.io/badge/ORCID-0009--0008--1286--9092-A6CE39?logo=orcid&logoColor=white)](https://orcid.org/0009-0008-1286-9092)
+
+
+## Citation
+
+If you use ANATpipe, please cite it as:
+
+> Nazzi, A. (2026). *ANATpipe* (Version 0.4.1) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.ZENODO_ID
+
+GitHub's "Cite this repository" button (generated from `CITATION.cff`) provides BibTeX and APA formats.
+
+---
+
 ## **Table of Contents**
 
 1. [Overview](#1-overview)
