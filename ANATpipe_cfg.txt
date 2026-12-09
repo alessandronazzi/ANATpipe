@@ -15,16 +15,16 @@ FS_LICENSE=""
 # Run FastSurfer surface reconstruction
 # Defaults to 0 if left empty, set to 1 to enable
 
-SURFACE_RECON="1"
+SURFACE_RECON=""
 
 # Path to the FastSurfer .sif file
 
-SIF_FASTSURFER="${WORK}/fastsurfer-gpu.sif"
+SIF_FASTSURFER=""
 
 # -- fMRIPrep ---------------------------------------------------
 # Path to the fMRIPrep .sif file
 
-SIF_FMRI="${WORK}/fmriprep-25.2.5.sif"
+SIF_FMRI=""
 
 # -- Session ----------------------------------------------------
 # List of space separated session identifiers to analyze (e.g. T0 T1).
@@ -38,35 +38,35 @@ SESSIONS_FILTER=""
 # edemacore is the recommended option for both VGB and cost-function masking
 # Leave empty if working with stroke/Parkinson patients or healthy controls
 
-LESION_TYPE="edemacore"
+LESION_TYPE=""
 
 # -- TemplateFlow -------------------------------------------------------
 # Path to the TemplateFlow folder
 # Leave empty to let fMRIPrep handle the download
 
-TEMPLATEFLOW_DIR="${WORK}/templateflow"
+TEMPLATEFLOW_DIR=""
 
 # -- Output -------------------------------------------------------
 # Space-separated list of output spaces passed to --output-spaces
 # Defaults to "MNI152NLin6Asym:res-2" if left empty
 
-OUTPUT_SPACES="MNI152NLin6Asym:res-2"
+OUTPUT_SPACES=""
 
 # -- Pipeline behaviour -------------------------------------------
 # Print the fmriprep command without actually running it
 # Defaults to 0 if left empty, set to 1 to enable
 
-DRY_RUN=0
+DRY_RUN=""
 
 # Skip subjects whose .html output summary already exists
 # Defaults to 1 if left empty, set to 0 to disable
 
-SKIP_EXISTING=1
+SKIP_EXISTING=""
 
 # Delete the per-subject work directories after each run (both fMRIPrep and VBG)
 # Defaults to 0 if left empty, set to 1 to enable
 
-CLEAN_WORK=1
+CLEAN_WORK=""
 
 # -- Virtual Brain Grafting (VBG) ---------------------------------
 # VBG patches lesioned or artefact-corrupted T1w images with healthy
@@ -92,16 +92,16 @@ CLEAN_WORK=1
 # Path to the KUL_VBG.sh binary
 # Auto-discovered from PATH if left empty, override here or at call-time
 
-VBG_BIN="${WORK}/KUL_VBG/KUL_VBG.sh"
+VBG_BIN=""
 
 # Enable VBG for all subjects
 # Defaults to 0 if left empty, set to 1 to enable
 
-VBG_ENABLED=1
+VBG_ENABLED=""
 
 # What to do when a subject has no lesion mask, or when VBG itself fails:
 #   1 = run the standard (un-grafted) fMRIPrep pipeline for that subject
 #   0 = skip the subject entirely and mark it in the summary
 # Defaults to 1 if left empty, set to 0 to disable
 
-VBG_FALLBACK=0
+VBG_FALLBACK=""
