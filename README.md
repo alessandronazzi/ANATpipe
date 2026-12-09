@@ -19,7 +19,7 @@ Version 0.4.1 · October 2026
 
 If you use ANATpipe, please cite it as:
 
-> Nazzi, A. (2026). *ANATpipe* (Version 0.4.1) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.ZENODO_ID
+> Nazzi, A. (2026). *ANATpipe* (Version 0.4.1) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.25011218
 
 GitHub's "Cite this repository" button (generated from `CITATION.cff`) provides BibTeX and APA formats.
 
