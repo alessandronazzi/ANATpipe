@@ -9,7 +9,7 @@ Version 0.4.1 · October 2026
 
 ---
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.ZENODO_ID.svg)](https://doi.org/10.5281/zenodo.ZENODO_ID)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25011218.svg)](https://doi.org/10.5281/zenodo.25011218)
 [![License](https://img.shields.io/github/license/alessandronazzi/ANATpipe)](https://github.com/alessandronazzi/ANATpipe/blob/main/LICENSE)
 [![Release](https://img.shields.io/github/v/release/alessandronazzi/ANATpipe?include_prereleases)](https://github.com/alessandronazzi/ANATpipe/releases)
 [![ORCID](https://img.shields.io/badge/ORCID-0009--0008--1286--9092-A6CE39?logo=orcid&logoColor=white)](https://orcid.org/0009-0008-1286-9092)
